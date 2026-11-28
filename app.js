@@ -4654,10 +4654,25 @@ function stashCurrentDocumentDraft() {
     base: documentSaveQueue.isBlocked(key) && draft ? draft.base : documentSaveQueue.version(key) || currentDocumentUpdatedAt,
     layout: buildDocumentLayoutPayload()});
 }
+function presentationArchiveKey() { return documentSaveKey() + '\npresentation'; }
+async function syncPresentationArchiveMenu() {
+  const key = presentationArchiveKey();
+  const archived = await documentDrafts.load(key);
+  if (key !== presentationArchiveKey()) return;
+  let button = document.getElementById('presentationDraftDownload');
+  if (!archived) { button?.remove(); return; }
+  if (!button) {
+    button = document.createElement('button'); button.id = 'presentationDraftDownload'; button.type = 'button';
+    button.setAttribute('role','menuitem'); button.textContent = 'Скачать архивный черновик';
+    button.addEventListener('click', () => downloadRecoveryRecord(documentDrafts.read(presentationArchiveKey())));
+    document.getElementById('fileActionsDropdown')?.append(button);
+  }
+}
 async function offerDocumentDraftRecovery(serverLayout) {
   if (!currentUser || !currentDocumentId || guestPublicView) return;
   const key = documentSaveKey();
   clearDocumentSaveNotice();
+  void syncPresentationArchiveMenu();
   documentRecoveryPendingKey = key;
   syncWorkspaceAccessMode();
   const draft = await documentDrafts.load(key);
@@ -4668,6 +4683,19 @@ async function offerDocumentDraftRecovery(serverLayout) {
   if (serverLayout && DocumentSave.layoutsEqual(draft.layout, serverLayout)) {
     documentDrafts.remove(key); documentDirtyKeys.delete(key); return;
   }
+  if (serverLayout && DocumentSave.recoveryContentEqual(draft.layout, serverLayout)) {
+    // Keep the complete original draft before ignoring derived layout/view changes.
+    documentRecoveryPendingKey = key; syncWorkspaceAccessMode();
+    const archiveKey = presentationArchiveKey();
+    const previous = await documentDrafts.load(archiveKey);
+    if (!previous) documentDrafts.write(archiveKey, draft);
+    if (await documentDrafts.flush(archiveKey) && documentDrafts.isDurable(archiveKey) && documentSaveKey() === key && documentDrafts.read(key) === draft) {
+      documentDrafts.remove(key); documentDirtyKeys.delete(key); documentRecoveryPendingKey = null;
+      syncWorkspaceAccessMode(); refreshObjectsToolbarForMode();
+      void syncPresentationArchiveMenu(); return;
+    }
+  }
+  if (documentSaveKey() !== key) return;
   documentRecoveryPendingKey = key;
   syncWorkspaceAccessMode();
   showDocumentSaveNotice('recovery');
@@ -4730,6 +4758,10 @@ async function saveDocumentDraftCopy() {
 }
 function downloadDocumentDraft() {
   const draft = latestDocumentRecoveryDraft();
+  if (!draft) return;
+  downloadRecoveryRecord(draft);
+}
+function downloadRecoveryRecord(draft) {
   if (!draft) return;
   const url = URL.createObjectURL(new Blob([JSON.stringify(draft.layout, null, 2)], {type: 'application/json'}));
   const a = document.createElement('a'); a.href = url; a.download = (draft.name || 'Документ') + ' — черновик.json';

@@ -19,6 +19,29 @@
     return keys.length === other.length && keys.every(key =>
       Object.prototype.hasOwnProperty.call(b, key) && layoutsEqual(a[key], b[key]));
   }
+  function recoveryContentEqual(a, b) {
+    const content = value => {
+      if (!value || !Array.isArray(value.sheets)) return value;
+      const result = {...value}; delete result.activeSheetId;
+      result.sheets = value.sheets.map(sheet => {
+        const layout = {...sheet.layout}; delete layout.zoom;
+        if (Array.isArray(layout.shapes)) layout.shapes = layout.shapes.map(shape => {
+          const copy = {...shape};
+          const role = shape.bpRole;
+          const automatic = shape.bpProcessId && (role === 'task' || role === 'automation') &&
+            shape[role === 'task' ? 'bpTaskManualPosition' : 'bpAutomationManualPosition'] === false;
+          if (automatic) {
+            delete copy.top; delete copy.zIndex;
+            if (shape[role === 'task' ? 'bpTaskAutoHeight' : 'bpAutomationAutoHeight'] === true) delete copy.height;
+          }
+          return copy;
+        });
+        return {...sheet,layout};
+      });
+      return result;
+    };
+    return layoutsEqual(content(a), content(b));
+  }
   function createQueue({send, onSaved = () => {}, onError = () => {}}) {
     const states = new Map(), pending = new Map();
     let running = false, activeKey = null, idleWaiters = [];
@@ -203,5 +226,5 @@
     };
   }
 
-  return {layoutsEqual, createQueue, createDraftStore, createPersistentDraftStore};
+  return {layoutsEqual, recoveryContentEqual, createQueue, createDraftStore, createPersistentDraftStore};
 });

@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const {layoutsEqual, createQueue, createDraftStore, createPersistentDraftStore} = require('../document-save.js');
+const {layoutsEqual, recoveryContentEqual, createQueue, createDraftStore, createPersistentDraftStore} = require('../document-save.js');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => {let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
 const job = (key, text, base='v1') => ({key,docId:key,base,layout:{sheets:[{text}]}});
@@ -10,6 +10,11 @@ const job = (key, text, base='v1') => ({key,docId:key,base,layout:{sheets:[{text
   assert.equal(layoutsEqual(sameA,sameB),true,'Response key order does not create recovery conflicts');
   assert.equal(layoutsEqual(sameA,{...sameB,activeSheetId:2}),false,'Real changes are retained');
 
+  const bp={sheets:[{id:1,layout:{zoom:1,shapes:[{id:'task1',bpProcessId:'bp1',bpRole:'task',bpTaskManualPosition:false,bpTaskAutoHeight:true,height:'51px',top:'10px',zIndex:172,text:'same'}]}}]};
+  const derived=JSON.parse(JSON.stringify(bp));derived.sheets[0].layout.zoom=.7;Object.assign(derived.sheets[0].layout.shapes[0],{height:'52px',top:'12px',zIndex:30});
+  assert.equal(recoveryContentEqual(bp,derived),true);
+  derived.sheets[0].layout.shapes[0].text='real edit';assert.equal(recoveryContentEqual(bp,derived),false);
+  derived.sheets[0].layout.shapes[0].text='same';derived.sheets[0].layout.shapes[0].bpTaskManualPosition=true;assert.equal(recoveryContentEqual(bp,derived),false);
   const requests=[], saved=[], errors=[];
   const q=createQueue({send:(j,base)=>{const d=deferred();requests.push({j,base,...d});return d.promise},onSaved:(j,b,r)=>saved.push([j,b,r]),onError:(j,e)=>errors.push(e)});
   q.setVersion('a','v1');q.setVersion('b','other-v1');
