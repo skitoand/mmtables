@@ -2629,3 +2629,14 @@ tar -xzf /opt/apps/backups/mmtable-PROD-BACKUP-20260701-110846-before-deploy.tar
 - Перед восстановлением сервис MMTable остановлен; база и rollback journal сохранены в `/opt/apps/backups/mmtable-lock-recovery-20261128-164302.tar.gz`. `PRAGMA quick_check` вернул `ok`, включён WAL. База не восстанавливалась из старой копии, journal не удалялся вручную.
 - Deploy backup: `/opt/apps/backups/mmtable-PROD-BACKUP-20261128-164411-before-deploy.tar.gz`.
 - Проверки: 51 Python-тест локально, CI Python/Node; регрессии параллельной записи во время доставки и входа при активном читателе. Публичный read-only WebKit проверяет цепочку Б24 → адаптер → Сфера → MMTable, авторизацию и наличие currentDocumentId в настоящем редакторе. Изменения пользовательского содержимого блокируются тестом. Chrome не использовался.
+
+## 28.11.2026 — draft equality, document startup and embed reload
+
+- Runtime: `90cd644da1ab56d1c565b8442e25eb956583f42e` (PR19); Actions https://github.com/skitoand/mmtables/actions/runs/46173588151.
+- Backup: `/opt/apps/backups/mmtable-PROD-BACKUP-20261128-180154-before-deploy.tar.gz`.
+- False draft warnings: JSON object key order differs between browser payloads and Flask responses. Use one structural content comparison for draft acknowledgement, recovery, and canvas checks, preserving array order, meaningful changes and existing 409/lock enforcement. JSON-omitted optional undefined properties do not cause false differences.
+- Document-route `/api/me?documentId=...` reads only authorized document metadata, avoiding full accessible catalog loading. Catalog size is calculated by SQLite instead of copying all layout JSON into Python. Normal full-catalog behavior remains on unqualified `/api/me`.
+- Document navigation retains `embed=sfera` and valid theme, preventing reload from receiving standalone SAMEORIGIN headers. No security-header scope was broadened.
+- Validation: 54 Python tests; Node save/draft tests; disposable actual Sfera/MMTable WebKit tests persist reordered same-content draft, reload without recovery warning, retain genuinely changed draft, and verify expanded document geometry/continuity. Production content is not modified by acceptance checks. Installed SHA/health and live acceptance recorded after deployment.
+
+Post-publication: Actions verify/deploy success, installed SHA matches 90cd644da1ab56d1c565b8442e25eb956583f42e, service active and public HTTP 200. Read-only public opening uses compact me and successful activate (HTTP 200), retains embed query and has no draft notice in a fresh browser profile. Measured initial document open 3653 ms; me 751 ms and activate 403 ms in that single run (not a before/after benchmark). Real fixture edit → acknowledged save → reload also retained the change without recovery warning. The user’s browser-specific genuinely different drafts remain recoverable; production acceptance does not clear them.
