@@ -62,6 +62,17 @@ class SferaOpenTokenTests(unittest.TestCase):
         connection.close()
         self.assertEqual(access["role"], "editor")
 
+    def test_embedded_login_can_commit_while_another_request_reads(self):
+        reader = server._db()
+        try:
+            self.assertEqual(reader.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+            reader.execute("BEGIN")
+            reader.execute("SELECT * FROM user_documents").fetchall()
+            self.test_ticket_creates_document_scoped_session_and_is_not_forwarded()
+        finally:
+            reader.rollback()
+            reader.close()
+
     def test_ticket_cannot_open_an_unlinked_document(self):
         server.consume_sfera_open_token = lambda _token, document_id: {
             "sferaUserId": "sfera_alice",

@@ -200,6 +200,10 @@ def _send_to_sfera(payload):
 
 
 def dispatch_mmtable_outbox(conn, deliver_fn=None, limit=50):
+    # Only committed events may be delivered. Never retain a write transaction
+    # across the next network request in a batch.
+    if conn.in_transaction:
+        raise RuntimeError("Commit pending changes before dispatching the outbox")
     deliver = deliver_fn or _send_to_sfera
     rows = conn.execute(
         """SELECT * FROM sfera_sync_outbox WHERE status IN ('pending', 'failed') AND next_attempt_at <= ?
@@ -217,6 +221,7 @@ def dispatch_mmtable_outbox(conn, deliver_fn=None, limit=50):
                 (attempts, _retry_at(attempts), str(error)[:1000], _now(), row["id"]),
             )
             _log_outbox(conn, row["event_type"], row["idempotency_key"], row["payload_hash"], "failed", str(error))
+            conn.commit()
             continue
         delivered += 1
         conn.execute(
@@ -225,6 +230,7 @@ def dispatch_mmtable_outbox(conn, deliver_fn=None, limit=50):
             (attempts, _now(), _now(), row["id"]),
         )
         _log_outbox(conn, row["event_type"], row["idempotency_key"], row["payload_hash"], "delivered", "outbound")
+        conn.commit()
     return {"attempted": len(rows), "delivered": delivered, "failed": failed}
 
 
