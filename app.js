@@ -573,7 +573,7 @@ const documentSaveQueue = DocumentSave.createQueue({
     if (documentSaveKey() === job.key) {
       currentDocumentUpdatedAt = String(result.updatedAt);
       flushCurrentSheetLayout();
-      const sameCanvas = JSON.stringify(buildDocumentLayoutPayload()) === JSON.stringify(job.layout);
+      const sameCanvas = DocumentSave.layoutsEqual(buildDocumentLayoutPayload(), job.layout);
       if (clean && sameCanvas) { documentDirtyKeys.delete(job.key); clearDocumentSaveNotice(job.key); }
       else if (clean) stashCurrentDocumentDraft();
     } else if (clean) documentDirtyKeys.delete(job.key);
@@ -4659,7 +4659,7 @@ async function offerDocumentDraftRecovery(serverLayout) {
   documentRecoveryPendingKey = null;
   syncWorkspaceAccessMode(); refreshObjectsToolbarForMode();
   if (!draft) return;
-  if (serverLayout && JSON.stringify(draft.layout) === JSON.stringify(serverLayout)) {
+  if (serverLayout && DocumentSave.layoutsEqual(draft.layout, serverLayout)) {
     documentDrafts.remove(key); documentDirtyKeys.delete(key); return;
   }
   documentRecoveryPendingKey = key;
@@ -22754,7 +22754,8 @@ async function loadRemoteLayout() {
 
 async function initAuth() {
   try {
-    const res = await fetch("/api/me");
+    const route = parseAppRoute();
+    const res = await fetch(route.mode === "document" ? "/api/me?documentId=" + encodeURIComponent(route.docId) : "/api/me");
     const data = await res.json();
     if (data.authenticated) {
       currentUser = data;
