@@ -2603,3 +2603,11 @@ tar -xzf /opt/apps/backups/mmtable-PROD-BACKUP-20260701-110846-before-deploy.tar
 
 - Баг: обычное колесо над HTML-блоком масштабировало содержимое (поведение окон с таблицами). Теперь: без модификатора колесо не масштабирует; у выбранного блока клики и скролл идут внутрь iframe (клик по блоку выделяет его и включает «живой» режим, Esc — выход), у невыбранного колесо отдаётся рабочему столу; Ctrl/Alt/Cmd+колесо по-прежнему масштабирует.
 - Ресайз проверен в браузере реальными событиями на ручках: стороны e/w/n/s меняют размер поля (живая ширина/высота iframe меняется, pageScale не меняется), углы se/nw меняют масштаб.
+
+## 28.11.2026 — таблицы Сферы во вкладках Битрикс24
+
+- Production commit: `a33a349fe456002f7800bbac1d84ffd3c5889244` (PR #13).
+- Actions: https://github.com/skitoand/mmtables/actions/runs/46131462435 — verify/deploy success.
+- Изменение: только доверенный `https://salesrecruitment.bitrix24.ru` добавлен в ограниченный frame-ancestors для document embed и ticket redirect, чтобы работала цепочка Б24 → адаптер → Сфера → MMTable. Обычные страницы сохраняют SAMEORIGIN; данные/хранение/права не менялись.
+- Backup: `/opt/apps/backups/mmtable-PROD-BACKUP-20261128-093929-before-deploy.tar.gz`.
+- Проверки: CI Python/Node успешны; production HTTP 200; реальный публичный embed-ответ содержит портал в CSP, X-Frame-Options отсутствует только в предусмотренном embed.
