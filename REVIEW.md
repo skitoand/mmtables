@@ -2611,3 +2611,11 @@ tar -xzf /opt/apps/backups/mmtable-PROD-BACKUP-20260701-110846-before-deploy.tar
 - Изменение: только доверенный `https://salesrecruitment.bitrix24.ru` добавлен в ограниченный frame-ancestors для document embed и ticket redirect, чтобы работала цепочка Б24 → адаптер → Сфера → MMTable. Обычные страницы сохраняют SAMEORIGIN; данные/хранение/права не менялись.
 - Backup: `/opt/apps/backups/mmtable-PROD-BACKUP-20261128-093929-before-deploy.tar.gz`.
 - Проверки: CI Python/Node успешны; production HTTP 200; реальный публичный embed-ответ содержит портал в CSP, X-Frame-Options отсутствует только в предусмотренном embed.
+
+## 28.11.2026 — cookie встроенной сессии Сферы внутри Б24
+
+- Production commit: `6d5baef059ae7d6b7489c4e2085fe04ea7d0a2cf` (PR #15).
+- Actions: https://github.com/skitoand/mmtables/actions/runs/46145473124 — verify/deploy success.
+- Изменение: только успешно авторизованная embed-сессия Сферы получает Secure/HttpOnly/SameSite=None/Partitioned. Обычные сессии сохраняют прежние настройки. Выход удаляет cookie в той же partition.
+- Backup: `/opt/apps/backups/mmtable-PROD-BACKUP-20261128-123635-before-deploy.tar.gz`.
+- Проверки: 46 Python-тестов в существующем локальном окружении, CI Python/Node успешны; production HTTP 200 и systemd active после публикации. Пользовательские материалы не изменялись.
