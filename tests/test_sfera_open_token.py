@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import server
 
@@ -72,6 +73,21 @@ class SferaOpenTokenTests(unittest.TestCase):
         finally:
             reader.rollback()
             reader.close()
+
+    def test_document_bootstrap_reads_only_requested_metadata(self):
+        self.test_ticket_creates_document_scoped_session_and_is_not_forwarded()
+        with self.client.session_transaction() as session:
+            session['auth_provider'] = 'password'
+            session['email'] = 'alice@example.test'
+        with patch.object(server, '_list_docs', side_effect=AssertionError('full catalog requested')):
+            data = self.client.get('/api/me?documentId=' + self.document_id).get_json()
+        self.assertTrue(data['authenticated'])
+        self.assertEqual(data['activeDocumentId'], self.document_id)
+        self.assertEqual(len(data['documents']), 1)
+        self.assertNotIn('layout', data['documents'][0])
+        denied = self.client.get('/api/me?documentId=' + 'b' * 12).get_json()
+        self.assertIsNone(denied['activeDocumentId'])
+        self.assertEqual(denied['documents'], [])
 
     def test_ticket_cannot_open_an_unlinked_document(self):
         server.consume_sfera_open_token = lambda _token, document_id: {

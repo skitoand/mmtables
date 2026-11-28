@@ -808,12 +808,13 @@ def _get_docs_conn(email):
     return conn
 
 
-def _doc_with_role_query():
-    return """
+def _doc_with_role_query(include_layout=True):
+    layout_column = "d.layout_json" if include_layout else "length(CAST(d.layout_json AS BLOB)) AS layout_size"
+    return f"""
         SELECT
           d.id,
           d.name,
-          d.layout_json,
+          {layout_column},
           d.email AS owner_email,
           d.folder_id,
           d.created_at,
@@ -830,22 +831,22 @@ def _doc_with_role_query():
     """
 
 
-def _get_accessible_docs(conn, email):
+def _get_accessible_docs(conn, email, include_layout=True):
     email = _normalize_email(email)
     rows = conn.execute(
-        _doc_with_role_query() + " ORDER BY d.updated_at DESC, d.created_at DESC",
+        _doc_with_role_query(include_layout) + " ORDER BY d.updated_at DESC, d.created_at DESC",
         (email, email, email),
     ).fetchall()
     return rows
 
 
-def _get_doc_for_user(conn, email, doc_id):
+def _get_doc_for_user(conn, email, doc_id, include_layout=True):
     email = _normalize_email(email)
     canonical_id = _resolve_doc_id(conn, doc_id)
     if not canonical_id:
         return None
     return conn.execute(
-        _doc_with_role_query() + " AND d.id = ? LIMIT 1",
+        _doc_with_role_query(include_layout) + " AND d.id = ? LIMIT 1",
         (email, email, email, canonical_id),
     ).fetchone()
 
@@ -854,7 +855,7 @@ def _list_docs(conn, email):
     active_doc_id = str(session.get("active_document_id") or "").strip()
     email_key = _normalize_email(email)
     docs = []
-    for row in _get_accessible_docs(conn, email):
+    for row in _get_accessible_docs(conn, email, include_layout=False):
         is_owner = _normalize_email(row["owner_email"]) == email_key
         owner = _get_user(conn, row["owner_email"])
         access_count = conn.execute(
@@ -866,7 +867,6 @@ def _list_docs(conn, email):
             """,
             (row["id"],),
         ).fetchone()["c"]
-        layout_json = row["layout_json"] or ""
         docs.append(
             {
                 "id": row["id"],
@@ -879,7 +879,7 @@ def _list_docs(conn, email):
                 "isActive": row["id"] == active_doc_id,
                 "createdAt": row["created_at"],
                 "updatedAt": row["updated_at"],
-                "sizeBytes": len(layout_json.encode("utf-8")) if isinstance(layout_json, str) else 0,
+                "sizeBytes": int(row["layout_size"] or 0),
                 "accessCount": int(access_count or 0),
             }
         )
@@ -1702,8 +1702,13 @@ def me():
 
     conn = _get_docs_conn(email)
     user = _get_user(conn, email)
-    active = _get_active_doc(conn, email)
-    docs = _list_docs(conn, email)
+    requested_doc = request.args.get("documentId")
+    if requested_doc:
+        active = _get_doc_for_user(conn, email, requested_doc, include_layout=False)
+        docs = [_doc_payload(active, include_layout=False)] if active else []
+    else:
+        active = _get_active_doc(conn, email)
+        docs = _list_docs(conn, email)
     conn.close()
     return jsonify(
         {

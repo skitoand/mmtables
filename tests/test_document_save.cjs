@@ -1,9 +1,15 @@
 const assert = require('node:assert/strict');
-const {createQueue, createDraftStore, createPersistentDraftStore} = require('../document-save.js');
+const {layoutsEqual, createQueue, createDraftStore, createPersistentDraftStore} = require('../document-save.js');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => {let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
 const job = (key, text, base='v1') => ({key,docId:key,base,layout:{sheets:[{text}]}});
 (async () => {
+  const sameA={sheets:[{id:1,layout:{shapes:[],zoom:1}}],activeSheetId:1};
+  const sameB={activeSheetId:1,sheets:[{layout:{zoom:1,shapes:[]},id:1}]};
+  assert.equal(layoutsEqual({...sameA,optional:undefined},sameB),true,'JSON omits undefined optional fields');
+  assert.equal(layoutsEqual(sameA,sameB),true,'Response key order does not create recovery conflicts');
+  assert.equal(layoutsEqual(sameA,{...sameB,activeSheetId:2}),false,'Real changes are retained');
+
   const requests=[], saved=[], errors=[];
   const q=createQueue({send:(j,base)=>{const d=deferred();requests.push({j,base,...d});return d.promise},onSaved:(j,b,r)=>saved.push([j,b,r]),onError:(j,e)=>errors.push(e)});
   q.setVersion('a','v1');q.setVersion('b','other-v1');

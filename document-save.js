@@ -5,6 +5,20 @@
   else root.DocumentSave = api;
 })(typeof window === 'undefined' ? globalThis : window, function () {
   'use strict';
+  // JSON object property order is not document content (Flask sorts response keys).
+  function layoutsEqual(a, b) {
+    if (a === b) return true;
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+    if (Array.isArray(a) || Array.isArray(b)) {
+      return Array.isArray(a) && Array.isArray(b) && a.length === b.length &&
+        Array.from({length:a.length}, (_,i) => i).every(i => layoutsEqual(a[i] ?? null, b[i] ?? null));
+    }
+    // Undefined optional properties disappear during JSON transport.
+    const keys = Object.keys(a).filter(k => a[k] !== undefined);
+    const other = Object.keys(b).filter(k => b[k] !== undefined);
+    return keys.length === other.length && keys.every(key =>
+      Object.prototype.hasOwnProperty.call(b, key) && layoutsEqual(a[key], b[key]));
+  }
   function createQueue({send, onSaved = () => {}, onError = () => {}}) {
     const states = new Map(), pending = new Map();
     let running = false, activeKey = null, idleWaiters = [];
@@ -78,7 +92,7 @@
       acknowledge(key, layout, base, version) {
         const draft = read(key);
         if (!draft) return true;
-        if (JSON.stringify(draft.layout) === JSON.stringify(layout)) { remove(key); return true; }
+        if (layoutsEqual(draft.layout, layout)) { remove(key); return true; }
         // Newer keystrokes are descendants of this acknowledged snapshot.
         if (draft.base === base) write(key, {...draft, base: version});
         return false;
@@ -182,12 +196,12 @@
       acknowledge(key, layout, base, version) {
         const draft = read(key);
         if (!draft) return true;
-        if (draft.layout === layout || JSON.stringify(draft.layout) === JSON.stringify(layout)) { remove(key); return true; }
+        if (draft.layout === layout || layoutsEqual(draft.layout, layout)) { remove(key); return true; }
         if (draft.base === base) write(key, {...draft, base: version});
         return false;
       }
     };
   }
 
-  return {createQueue, createDraftStore, createPersistentDraftStore};
+  return {layoutsEqual, createQueue, createDraftStore, createPersistentDraftStore};
 });
