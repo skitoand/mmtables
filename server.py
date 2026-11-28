@@ -182,7 +182,7 @@ def _migrate_legacy_doc_ids(conn):
 
 
 def _db():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -316,6 +316,8 @@ API_TOKEN_SCOPES = {"docs:read", "docs:write"}
 
 def _init_db():
     conn = _db()
+    # Readers must not prevent a writer from committing during embedded login.
+    conn.execute("PRAGMA journal_mode=WAL")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS user_layouts (
@@ -4117,6 +4119,8 @@ register_mcp(
 
 
 def _start_sfera_sync_delivery_worker():
+    if os.getenv("SFERA_SYNC_DELIVERY_ENABLED", "1").lower() in ("0", "false", "no"):
+        return
     interval = max(5, int(os.getenv("MMTABLE_SYNC_DISPATCH_INTERVAL_SECONDS", "20") or 20))
 
     def run():

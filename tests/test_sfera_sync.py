@@ -125,14 +125,46 @@ class SferaSyncReceiverTests(unittest.TestCase):
             first,
             enqueue_mmtable_event(connection, "document.updated", "org_1", "mmt_doc_1", data),
         )
+        connection.commit()
         failed = dispatch_mmtable_outbox(
             connection, deliver_fn=lambda _payload: (_ for _ in ()).throw(RuntimeError("offline"))
         )
         self.assertEqual(failed, {"attempted": 1, "delivered": 0, "failed": 1})
         connection.execute("UPDATE sfera_sync_outbox SET next_attempt_at = '2000-01-01T00:00:00+00:00'")
+        connection.commit()
         sent = []
         self.assertEqual(dispatch_mmtable_outbox(connection, deliver_fn=sent.append), {"attempted": 1, "delivered": 1, "failed": 0})
         self.assertEqual(sent[0]["idempotencyKey"], first)
+        connection.close()
+
+    def test_network_delivery_does_not_hold_batch_write_lock(self):
+        connection = self.db()
+        for name in ('one', 'two'):
+            enqueue_mmtable_event(connection, 'document.updated', 'org_1', name, {'id': name})
+        connection.commit()
+        calls = []
+        def deliver(payload):
+            self.assertFalse(connection.in_transaction)
+            concurrent = sqlite3.connect(self.database_file.name, timeout=0.05)
+            try:
+                concurrent.execute("UPDATE users SET name=name")
+                concurrent.commit()
+                self.assertEqual(concurrent.execute("SELECT count(*) FROM sfera_sync_outbox").fetchone()[0], 2)
+            finally:
+                concurrent.close()
+            calls.append(payload['idempotencyKey'])
+        result = dispatch_mmtable_outbox(connection, deliver_fn=deliver)
+        self.assertEqual(result, {'attempted': 2, 'delivered': 2, 'failed': 0})
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(connection.in_transaction)
+        connection.close()
+
+    def test_uncommitted_outbox_is_never_sent(self):
+        connection = self.db()
+        enqueue_mmtable_event(connection, 'document.updated', 'org_1', 'one', {'id': 'one'})
+        with self.assertRaises(RuntimeError):
+            dispatch_mmtable_outbox(connection, deliver_fn=lambda p: self.fail('Uncommitted event sent'))
+        connection.rollback()
         connection.close()
 
     def test_document_title_sync_does_not_bump_canvas_updated_at(self):
