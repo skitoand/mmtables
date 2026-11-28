@@ -23,6 +23,23 @@ class SferaEmbedTicketTests(SferaOpenTokenTests):
         self.assertNotIn('secret-ticket',response.headers['Location'])
         self.assertNotIn('X-Frame-Options',response.headers)
 
+    def test_embed_cookie_survives_nested_frame_and_logout_deletes_partition(self):
+        server.consume_sfera_open_token=lambda token,doc:{'sferaUserId':'sfera_alice','email':'alice@example.test','name':'Alice','organizationId':'org_test','sferaDocumentId':'kbd_test','mmtableDocumentId':doc,'accessRole':'reader','expiresIn':90}
+        response=self.client.get(f'/auth/sfera/open?token=secret-ticket&documentId={self.document_id}&embed=sfera',base_url='https://localhost')
+        cookie=response.headers.get('Set-Cookie','')
+        for flag in ('SameSite=None','Secure','HttpOnly','Partitioned'):
+            self.assertIn(flag,cookie)
+        response=self.client.post('/auth/logout',base_url='https://localhost')
+        cookie=response.headers.get('Set-Cookie','')
+        for flag in ('Max-Age=0','SameSite=None','Secure','Partitioned'):
+            self.assertIn(flag,cookie)
+
+    def test_regular_ticket_keeps_normal_cookie_configuration(self):
+        server.consume_sfera_open_token=lambda token,doc:{'sferaUserId':'sfera_alice','email':'alice@example.test','name':'Alice','organizationId':'org_test','sferaDocumentId':'kbd_test','mmtableDocumentId':doc,'accessRole':'reader','expiresIn':90}
+        response=self.client.get(f'/auth/sfera/open?token=secret-ticket&documentId={self.document_id}')
+        self.assertNotIn('Partitioned',response.headers.get('Set-Cookie',''))
+        self.assertIn('SameSite='+server.app.config['SESSION_COOKIE_SAMESITE'],response.headers.get('Set-Cookie',''))
+
 class SferaTicketClaimsTests(unittest.TestCase):
     def test_document_ticket_uses_its_own_audience(self):
         import io, json, sfera_sso

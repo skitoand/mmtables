@@ -52,6 +52,49 @@ app.config.update(
 )
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
+# Embedded Sfera sessions need a third-party cookie under the Bitrix top-level site.
+# Keep ordinary login settings unchanged; do not mutate global config per request.
+from flask.sessions import SecureCookieSessionInterface
+
+
+class SferaEmbeddedSessionInterface(SecureCookieSessionInterface):
+    def open_session(self, app, req):
+        current = super().open_session(app, req)
+        if current and current.get("sfera_embedded"):
+            req.environ["sfera.embedded_cookie"] = True
+        return current
+
+    def embedded(self):
+        return bool(session.get("sfera_embedded") or request.environ.get("sfera.embedded_cookie"))
+
+    def get_cookie_samesite(self, app):
+        return "None" if self.embedded() else super().get_cookie_samesite(app)
+
+    def get_cookie_secure(self, app):
+        return True if self.embedded() else super().get_cookie_secure(app)
+
+    def get_cookie_partitioned(self, app):
+        if self.embedded():
+            return True
+        method = getattr(super(), "get_cookie_partitioned", None)
+        return method(app) if method else False
+
+    def save_session(self, app, current, response):
+        embedded = self.embedded()
+        super().save_session(app, current, response)
+        # Flask <3.1 does not pass Partitioned to Werkzeug. Also preserve it when
+        # deleting a cleared session, or logout would leave the partition alive.
+        if embedded:
+            name = self.get_cookie_name(app) + "="
+            response.headers.setlist("Set-Cookie", [
+                value + "; Partitioned" if value.startswith(name) and "partitioned" not in value.lower() else value
+                for value in response.headers.getlist("Set-Cookie")
+            ])
+
+
+app.session_interface = SferaEmbeddedSessionInterface()
+
+
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
 SFERA_CATALOG_URL = os.getenv(
     "SFERA_CATALOG_URL", "https://sfera.crystalsystems.ru/api/mmtable/bridge/catalog"
@@ -1635,6 +1678,8 @@ def login_sfera_open():
     session["sfera_user_id"] = str(claims.get("sferaUserId") or "")
     session["sfera_organizations"] = [{"id": str(claims.get("organizationId") or "")}]
     session["sfera_claims_expires_at"] = time.time() + min(max(int(claims.get("expiresIn") or 90), 30), 90)
+    if request.args.get("embed") == "sfera":
+        session["sfera_embedded"] = True
     suffix = "?embed=sfera" if request.args.get("embed") == "sfera" else ""
     response = redirect(f"/d/{document_id}{suffix}")
     response.headers["Cache-Control"] = "no-store"
