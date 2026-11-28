@@ -2619,3 +2619,13 @@ tar -xzf /opt/apps/backups/mmtable-PROD-BACKUP-20260701-110846-before-deploy.tar
 - Изменение: только успешно авторизованная embed-сессия Сферы получает Secure/HttpOnly/SameSite=None/Partitioned. Обычные сессии сохраняют прежние настройки. Выход удаляет cookie в той же partition.
 - Backup: `/opt/apps/backups/mmtable-PROD-BACKUP-20261128-123635-before-deploy.tar.gz`.
 - Проверки: 46 Python-тестов в существующем локальном окружении, CI Python/Node успешны; production HTTP 200 и systemd active после публикации. Пользовательские материалы не изменялись.
+
+## 28.11.2026 — восстановлено открытие MMTable из Сферы
+
+- Production commit: `fe9650a606f11b3c4db3c8b4dd425b95f3e09bcc` (PR #17).
+- Actions: https://github.com/skitoand/mmtables/actions/runs/46166702600.
+- Причина HTTP 500 в `/auth/sfera/open`: фоновая доставка outbox держала SQLite write transaction между сетевыми запросами всего пакета. В журнале подтверждён `sqlite3.OperationalError: database is locked`.
+- Исправление: отдельный commit статуса/журнала каждого события до следующего сетевого запроса; отправка только committed событий; WAL и timeout 10 секунд; флаг отключения фонового доставщика учитывается тестовыми окружениями.
+- Перед восстановлением сервис MMTable остановлен; база и rollback journal сохранены в `/opt/apps/backups/mmtable-lock-recovery-20261128-164302.tar.gz`. `PRAGMA quick_check` вернул `ok`, включён WAL. База не восстанавливалась из старой копии, journal не удалялся вручную.
+- Deploy backup: `/opt/apps/backups/mmtable-PROD-BACKUP-20261128-164411-before-deploy.tar.gz`.
+- Проверки: 51 Python-тест локально, CI Python/Node; регрессии параллельной записи во время доставки и входа при активном читателе. Публичный read-only WebKit проверяет цепочку Б24 → адаптер → Сфера → MMTable, авторизацию и наличие currentDocumentId в настоящем редакторе. Изменения пользовательского содержимого блокируются тестом. Chrome не использовался.
