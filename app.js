@@ -4258,7 +4258,13 @@ function buildPublicPath(token) {
 function navigateToDocument(docId, opts = {}) {
   if (!docId || guestPublicView) return;
   const sheetId = Math.max(1, Number(opts.sheetId ?? currentSheetId) || 1);
-  const path = buildDocumentPath(docId, sheetId);
+  let path = buildDocumentPath(docId, sheetId);
+  if (document.body.classList.contains('sfera-embedded')) {
+    const query = new URLSearchParams({embed:'sfera'});
+    const theme = new URLSearchParams(location.search).get('theme');
+    if (theme === 'light' || theme === 'dark') query.set('theme',theme);
+    path += '?' + query.toString();
+  }
   const state = { docId, sheetId };
   if (opts.replace) history.replaceState(state, "", path);
   else if (window.location.pathname !== path) history.pushState(state, "", path);
