@@ -1284,6 +1284,9 @@ body.dark .fp-image-crop-btn.active{background:#1d4ed8;border-color:#60a5fa;colo
 .bp-task-toggle{flex:0 0 auto;width:16px;height:16px;margin:0;padding:0;border:none;border-radius:0;background:transparent;cursor:pointer;display:flex;align-items:flex-start;justify-content:center;font-family:inherit}
 .bp-task-toggle:hover{opacity:.85}
 .bp-task-toggle-icon{display:block;width:16px;height:16px;flex:0 0 auto;object-fit:contain;pointer-events:none;user-select:none;-webkit-user-select:none}
+.bp-task-heading{flex:1 1 auto;min-width:0}
+.bp-task-executor{margin-top:3px;font-size:14px;line-height:1.25;font-weight:400;color:#0f172a;white-space:pre-wrap;overflow-wrap:anywhere;font-family:inherit}
+.bp-task-executor[hidden]{display:none}
 .bp-task-title{flex:1 1 auto;min-width:0;font-size:15px;line-height:1.25;color:#0f172a;white-space:pre-wrap;word-break:break-word;outline:none;font-weight:700;font-family:inherit;cursor:default}
 .bp-task-title.is-editing{cursor:text;user-select:text;-webkit-user-select:text}
 .bp-task-form{display:flex;flex-direction:column;border-radius:0 0 5px 5px;overflow:hidden;background:#e4e8ed;box-shadow:0 2px 14px rgba(15,23,42,.11),0 0 0 1px rgba(15,23,42,.04);font-family:inherit}
@@ -1307,6 +1310,7 @@ body.dark .fp-image-crop-btn.active{background:#1d4ed8;border-color:#60a5fa;colo
 body.dark .shape-note.bp-task-card:not(.bp-task-expanded){background:#7a3a55 !important}
 body.dark .bp-task-header{background:#7a3a55}
 body.dark .shape-note.bp-task-card:not(.bp-task-expanded) .bp-task-header{background:transparent}
+body.dark .bp-task-executor{color:#f8fafc}
 body.dark .bp-task-title{color:#f8fafc}
 body.dark .bp-task-toggle{
   background:transparent;
