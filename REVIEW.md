@@ -1,5 +1,15 @@
 # Review — журнал выкладок MIndMapTable
 
+
+## 2026-12-02 - Collapsed business process task executor
+
+- Service: MMTable, including the Sfera embed; production commit `cea58335aa6e354296aa7e59a8f047b28399e813`; PR https://github.com/skitoand/mmtables/pull/23.
+- Actions: https://github.com/skitoand/mmtables/actions/runs/46846590876 - verify and deployment succeeded.
+- Backup: `/opt/apps/backups/mmtable-PROD-BACKUP-20261202-090025-before-deploy.tar.gz`.
+- The collapsed sequential business process task displays a populated executor below its title with font-weight 400. Empty values are hidden. The original expanded field remains available. Existing task UI upgrades to revision 10; automatic height includes the additional line. Asset versions updated to `20261202-task-executor1`.
+- Validation: WebKit with the actual application and local fake API covered populated/blank values, editing/collapse, 400/700 font weights, automatic height, serialization, old-card upgrade, light/dark themes and narrow viewport; screenshots inspected. Existing Node save, connector geometry and image crop checks passed; GitHub Python/Node verification passed.
+- Production: public app.js/styles.css/index.html SHA256 matches source; `/api/me` HTTP 200; mmtable active and deployed commit confirmed. No customer documents changed. Live acceptance in the user's Bitrix24 session was not performed.
+
 ## 2026-11-15 — обрезка и размер картинки поменяны местами
 
 - Сервис: MMTable; production commit `27ce1f9b8a8996062ee43811fa794dee3c958bcc`, main; PR https://github.com/skitoand/mmtables/pull/9.
