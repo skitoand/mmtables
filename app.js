@@ -16280,6 +16280,8 @@ function applyBpTaskTypography(node, typography = null) {
   const next = typography || getBpTaskTypography(node);
   const title = node.querySelector(".bp-task-title");
   if (title) title.style.fontSize = `${next.title}px`;
+  const executor = node.querySelector(".bp-task-executor");
+  if (executor) executor.style.fontSize = `${next.field}px`;
   node.querySelectorAll(".bp-task-form-label, .bp-task-form-label-block").forEach((el) => {
     el.style.fontSize = `${next.label}px`;
   });
@@ -16343,6 +16345,11 @@ function renderBpTaskCardValues(node) {
   const data = getBpTaskData(node);
   const title = node.querySelector(".bp-task-title");
   if (title && title.contentEditable !== "true") title.textContent = data.title;
+  const executor = node.querySelector(".bp-task-executor");
+  if (executor) {
+    executor.textContent = data.executor.trim();
+    executor.hidden = !!data.expanded || !executor.textContent;
+  }
   node.querySelectorAll("[data-bp-field]").forEach((field) => {
     const key = field.dataset.bpField;
     if (!key || key === "title") return;
@@ -16515,7 +16522,7 @@ function appendBpTaskFormSection(node, form, sectionKey, rows, sectionClassName 
 
 function upgradeBpTaskCardDesign(node) {
   if (!isBpProcessTask(node) || !node.querySelector(".bp-task-card-inner")) return;
-  if (node.dataset.bpTaskDesignRev === "9") return;
+  if (node.dataset.bpTaskDesignRev === "10") return;
   const inner = node.querySelector(".bp-task-card-inner");
   if (inner) inner.remove();
   node.querySelector(".bp-task-hidden-text")?.remove();
@@ -16543,7 +16550,13 @@ function buildBpTaskCardUI(node) {
   title.textContent = data.title;
   title.setAttribute("tabindex", "0");
   header.appendChild(toggle);
-  header.appendChild(title);
+  const heading = document.createElement("div");
+  heading.className = "bp-task-heading";
+  const executor = document.createElement("div");
+  executor.className = "bp-task-executor";
+  heading.appendChild(title);
+  heading.appendChild(executor);
+  header.appendChild(heading);
 
   const form = document.createElement("div");
   form.className = `bp-task-form${data.expanded ? "" : " hidden"}`;
@@ -16598,7 +16611,7 @@ function buildBpTaskCardUI(node) {
   node.insertBefore(inner, node.firstChild);
   node.appendChild(hiddenText);
 
-  node.dataset.bpTaskDesignRev = "9";
+  node.dataset.bpTaskDesignRev = "10";
   bindBpTaskToggleButton(node, toggle);
   bindBpTaskTitleEdit(node, title);
   bindBpTaskSelection(node);
