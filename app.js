@@ -533,6 +533,7 @@ let styleClipboard = null;
 let defaultStyles = loadDefaultStyles();
 let autoSaveEnabled = true;
 let presenceSessionId = null;
+let presenceRequestTail = Promise.resolve();
 let presenceTimer = null;
 let documentOpenMode = "view"; // "view" | "edit" — requested/effective open mode
 let editLockOwned = false;
@@ -561,12 +562,28 @@ let documentRecoveryCopyPending = false;
 const documentDirtyKeys = new Set();
 const documentSaveQueue = DocumentSave.createQueue({
   send: async (job, base) => {
-    if (documentSaveAccount() !== job.account) throw new Error("save_account_changed");
-    return fetchJson("/api/layout", {
+    const sameEditor = () => documentSaveAccount() === job.account &&
+      currentDocumentId === job.docId && presenceSessionId === job.sessionId;
+    if (!sameEditor()) throw new Error("save_editor_changed");
+    const send = () => fetchJson("/api/layout", {
       method: "POST", headers: {"Content-Type": "application/json"}, silent: true,
       body: JSON.stringify({layout: job.layout, documentId: job.docId,
         baseUpdatedAt: base, sessionId: job.sessionId})
     });
+    try { return await send(); }
+    catch (error) {
+      // A suspended background iframe can outlive the 120s lock. Reacquire only
+      // an expired/missing lock, once, and retry the SAME optimistic version.
+      // A lock held by another editor, permission denial or 409 is never bypassed.
+      if (error.status !== 403 || error.payload?.error !== 'lock_required' ||
+          !sameEditor() || documentOpenMode !== 'edit' || guestPublicView) throw error;
+      const renewed = await beatDocumentPresence();
+      if (!sameEditor() || !renewed?.lockAcquired || documentOpenMode !== 'edit') {
+        if (renewed?.editLock) error.payload = {...error.payload, editLock: renewed.editLock};
+        throw error;
+      }
+      return send();
+    }
   },
   onSaved: (job, base, result) => {
     const clean = documentDrafts.acknowledge(job.key, job.layout, base, result.updatedAt);
@@ -4835,21 +4852,18 @@ function noteDocumentUpdatedAt(value) {
 }
 
 function ensurePresenceSessionId() {
-  if (presenceSessionId) return presenceSessionId;
-  try {
-    const key = "mmtable-presence-session-v1";
-    let sid = sessionStorage.getItem(key);
-    if (!sid) {
-      sid = (typeof crypto !== "undefined" && crypto.randomUUID)
-        ? crypto.randomUUID()
-        : `s-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-      sessionStorage.setItem(key, sid);
-    }
-    presenceSessionId = sid;
-  } catch {
-    presenceSessionId = `s-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-  }
+  // sessionStorage is shared by same-origin iframes in one Bitrix tab (and can
+  // be copied to a new tab). Each live editor must own its own lock identity.
+  if (!presenceSessionId) presenceSessionId = (typeof crypto !== "undefined" && crypto.randomUUID)
+    ? crypto.randomUUID()
+    : `s-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   return presenceSessionId;
+}
+
+function queuePresenceRequest(operation) {
+  const request = presenceRequestTail.then(operation);
+  presenceRequestTail = request.catch(() => {});
+  return request;
 }
 
 function setDocumentOpenMode(mode, { owned = false, holder = null, warn = false } = {}) {
@@ -4931,12 +4945,12 @@ async function stopDocumentPresence() {
   hideEditLockBadge();
   if (!currentUser || !docId || !sid) return;
   try {
-    await fetchJson(`/api/docs/${encodeURIComponent(docId)}/presence`, {
+    await queuePresenceRequest(() => fetchJson(`/api/docs/${encodeURIComponent(docId)}/presence`, {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ sessionId: sid }),
       silent: true
-    });
+    }));
   } catch {
     // ignore leave errors
   }
@@ -4947,15 +4961,20 @@ async function beatDocumentPresence() {
     setDocumentOpenMode("view", { owned: false, holder: null });
     return;
   }
-  const sid = ensurePresenceSessionId();
+  const sid = ensurePresenceSessionId(), docId = currentDocumentId, account = documentSaveAccount();
   const requested = documentOpenMode === "edit" ? "edit" : "view";
+  const stillCurrent = () => currentDocumentId === docId && documentSaveAccount() === account &&
+    presenceSessionId === sid && documentOpenMode === requested && !guestPublicView;
   try {
-    const data = await fetchJson(`/api/docs/${encodeURIComponent(currentDocumentId)}/presence`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionId: sid, mode: requested }),
-      silent: true
-    });
+    const data = await queuePresenceRequest(() => stillCurrent() ?
+      fetchJson(`/api/docs/${encodeURIComponent(docId)}/presence`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: sid, mode: requested }),
+        silent: true
+      }) : null);
+    // Ignore a response from a document/mode/account we have already left.
+    if (!data || !stillCurrent()) return null;
     const acquired = !!data.lockAcquired && data.mode === "edit";
     const holder = data.editLock || null;
     setDocumentOpenMode(acquired ? "edit" : "view", {
@@ -4963,10 +4982,22 @@ async function beatDocumentPresence() {
       holder: acquired ? null : holder,
       warn: requested === "edit" && !acquired
     });
+    return data;
   } catch {
-    // presence is best-effort
+    // Keep the canvas and draft intact on a transient heartbeat failure.
+    return null;
   }
 }
+
+async function resumeDocumentPresence() {
+  if (document.visibilityState === 'hidden' || documentOpenMode !== 'edit') return;
+  const key = documentSaveKey();
+  await beatDocumentPresence();
+  if (key === documentSaveKey() && canEditCurrentDocument() && autoSaveEnabled &&
+      documentDirtyKeys.has(key)) scheduleDocumentPersist(0);
+}
+document.addEventListener('visibilitychange', () => { void resumeDocumentPresence(); });
+window.addEventListener('focus', () => { void resumeDocumentPresence(); });
 
 async function startDocumentPresence(mode = null) {
   if (presenceTimer) {
