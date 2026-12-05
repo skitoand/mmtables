@@ -485,6 +485,14 @@ const APP_ROUTE_PENDING_KEY = "table-workspace-pending-route-v1";
 const DEFAULT_STYLES_KEY = "table-workspace-default-styles-v2";
 const BUILTIN_DEFAULT_STYLES = Object.freeze({
   connector: { startArrowShape: "line", endArrowShape: "line" },
+  "shape-frame": {
+    fillEnabled: false, gradientEnabled: false, fill: "#ffffff", fill2: "#ffffff",
+    fillDirection: "horizontal", border: "#bbbbbb", borderEnabled: true,
+    borderWidth: 2, borderStyle: "solid", radius: 8, shadow: 0, opacity: 1,
+    fontFamily: "Arial", textColor: "#999999", fontSize: 14,
+    bold: false, italic: false, strike: false, underline: false, wrap: false,
+    hAlign: "left", vAlign: "top"
+  },
   "shape-rect": {
     fillEnabled: true,
     gradientEnabled: false,
@@ -2761,6 +2769,10 @@ function applyNumberGroupingToText(text, enabled = true) {
 }
 function renderShapeText(textEl) {
   if (!textEl) return;
+  if (textEl.classList.contains("frame-name")) {
+    syncFrameNameLabel(textEl.closest(".shape"));
+    return;
+  }
   if (textEl.contentEditable === "true") return;
   const raw = textEl.dataset.rawText != null ? String(textEl.dataset.rawText) : String(textEl.innerText || "");
   textEl.dataset.rawText = raw;
@@ -7790,7 +7802,7 @@ function snapshotStyleForSelection() {
   const styleShape = selectedShape
     || (selectedGroupId ? getGroupMembers(selectedGroupId).find((node) => node.dataset.shapeType !== "shape-line") : null);
   if (styleShape) {
-    const text = styleShape.querySelector(".shape-text");
+    const text = styleShape.querySelector(".shape-text, .frame-name");
     const header = styleShape.querySelector(".table-titlebar");
     const headerText = styleShape.querySelector(".table-title-text");
     const tableState = styleShape.dataset.shapeType === "shape-table" ? styleShape.__tableState : null;
@@ -7960,7 +7972,7 @@ function clearFormatStyleMixedStates() {
 function applyStyleDataToShape(node, data = {}, opts = {}) {
   if (!node || !data) return false;
   if (node.dataset.shapeType === "shape-table") return false;
-  const text = node.querySelector(".shape-text");
+  const text = node.querySelector(".shape-text, .frame-name");
   const fillEnabled = data.fillEnabled != null ? !!data.fillEnabled : true;
   const gradientEnabled = fillEnabled && !!(data.gradientEnabled != null ? data.gradientEnabled : false);
   applyFillStyle(node, {
@@ -7979,11 +7991,11 @@ function applyStyleDataToShape(node, data = {}, opts = {}) {
   node.dataset.borderStyle = borderStyle;
   node.style.borderStyle = borderStyle;
   node.style.borderWidth = lineEnabled ? `${Math.max(lineEnabled ? 1 : 0, borderWidth)}px` : "0px";
-  node.style.border = lineEnabled ? `${Math.max(1, borderWidth)}px solid ${borderColor}` : "0px solid transparent";
+  node.style.border = lineEnabled ? `${Math.max(1, borderWidth)}px ${borderStyle} ${borderColor}` : "0px solid transparent";
   const radius = Math.max(0, Number(data.radius) || 0);
   if (node.dataset.shapeType === "shape-rect") node.dataset.cornerRadius = String(radius);
   node.style.borderRadius = `${radius}px`;
-  node.style.opacity = String(Number(data.opacity) || 1);
+  node.style.opacity = String(normalizeOpacityValue(data.opacity ?? 1));
   applyNodeShadow(node, data.shadow != null ? data.shadow : 0);
   if (data.scrollEnabled != null) {
     node.dataset.scrollEnabled = data.scrollEnabled ? "1" : "0";
@@ -9489,7 +9501,7 @@ function syncFrameNameLabel(frame) {
   label.textContent = String(frame.dataset.frameName || "").trim() || getDefaultFrameName();
 }
 
-function beginFrameNameEdit(frame) {
+function beginFrameNameEdit(frame, initialText = null) {
   if (!frame || !canEditCurrentDocument()) return;
   const label = frame.querySelector(".frame-name");
   if (!label || label.querySelector("input")) return;
@@ -9497,12 +9509,16 @@ function beginFrameNameEdit(frame) {
   const input = document.createElement("input");
   input.type = "text";
   input.className = "frame-name-input";
-  input.value = current;
+  input.value = initialText == null ? current : String(initialText);
   label.textContent = "";
   label.appendChild(input);
   input.focus();
-  input.select();
+  if (initialText == null) input.select();
+  else input.setSelectionRange(input.value.length, input.value.length);
+  let finished = false;
   const finish = (save) => {
+    if (finished) return;
+    finished = true;
     if (save) frame.dataset.frameName = String(input.value || "").trim() || getDefaultFrameName();
     label.textContent = "";
     syncFrameNameLabel(frame);
@@ -9513,8 +9529,8 @@ function beginFrameNameEdit(frame) {
     if (e.key === "Enter") { e.preventDefault(); input.blur(); }
     if (e.key === "Escape") {
       e.preventDefault();
-      frame.dataset.frameName = current;
-      input.blur();
+      e.stopPropagation();
+      finish(false);
     }
   });
 }
@@ -18313,6 +18329,7 @@ function createSequentialBusinessProcess(opts = {}, doSave = true) {
 }
 
 function createShapeFrame(opts = {}, doSave = true) {
+  opts = applyCreationStylePreset("shape-frame", opts);
   const width = opts.width || "320px";
   const height = opts.height || "240px";
   const node = createShapeBase("shape-frame", {
@@ -18321,13 +18338,6 @@ function createShapeFrame(opts = {}, doSave = true) {
     height
   });
   node.dataset.frameName = String(opts.frameName || "").trim() || getDefaultFrameName();
-  node.style.background = "transparent";
-  node.style.border = "2px solid #bbbbbb";
-  node.style.borderRadius = "8px";
-  node.style.boxShadow = "none";
-  node.dataset.borderColor = "#bbbbbb";
-  node.dataset.borderEnabled = "1";
-  node.dataset.borderWidth = "2";
   const label = document.createElement("div");
   label.className = "frame-name";
   label.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -18336,6 +18346,7 @@ function createShapeFrame(opts = {}, doSave = true) {
     beginFrameNameEdit(node);
   });
   node.appendChild(label);
+  applyStyleDataToShape(node, { ...BUILTIN_DEFAULT_STYLES["shape-frame"], ...opts });
   syncFrameNameLabel(node);
   addShapeHandles(node, false, { minWidth: FRAME_MIN_SIZE, minHeight: FRAME_MIN_SIZE });
   appendToDesktop(node);
@@ -22467,7 +22478,7 @@ function readWindowData(win) {
 }
 
 function readShapeData(node) {
-  const text = node.querySelector(".shape-text");
+  const text = node.querySelector(".shape-text, .frame-name");
   const titleEl = node.querySelector(".table-title-text");
   const fillNode = node.dataset.shapeType === "shape-table" ? (node.querySelector(".table-titlebar") || node) : node;
   const fillState = getFillStyleFromNode(fillNode, node.dataset.shapeType === "shape-table" ? "#f8fafc" : "#ffffff");
@@ -22526,6 +22537,13 @@ function readShapeData(node) {
     groupId: node.dataset.groupId || undefined,
     frameId: node.dataset.frameId || undefined,
     frameName: node.dataset.shapeType === "shape-frame" ? (node.dataset.frameName || getDefaultFrameName()) : undefined,
+    ...(isFrameShape(node) && text ? {
+      fontFamily: text.style.fontFamily,
+      italic: text.style.fontStyle === "italic",
+      strike: text.style.textDecoration.includes("line-through"),
+      underline: text.style.textDecoration.includes("underline"),
+      wrap: text.style.whiteSpace !== "nowrap"
+    } : {}),
     type: node.dataset.shapeType,
     shapeVariant: node.dataset.shapeType === "shape-rect" ? normalizeShapeVariant(node.dataset.shapeVariant) : undefined,
     shapeInsetDepth: node.dataset.shapeType === "shape-rect" && getVariantDepthConfig(normalizeShapeVariant(node.dataset.shapeVariant)) && normalizeShapeVariant(node.dataset.shapeVariant) !== "chevron" ? getShapeVariantDepth(node) : undefined,
@@ -22991,7 +23009,7 @@ function isGroupFormatSelection() {
 
 function readShapeFormatPanelSnapshot(node) {
   const snapshot = readShapeData(node);
-  const text = node.querySelector(".shape-text");
+  const text = node.querySelector(".shape-text, .frame-name");
   let result = snapshot;
   if (text) {
     const tc = getComputedStyle(text);
@@ -23047,7 +23065,7 @@ function applyFormatPanelToShape(node, opts = {}) {
     return !!window.BitrixChart.applyFilterFormatPanel(node, { ...opts, groupMode: true });
   }
 
-  const text = node.querySelector(".shape-text");
+  const text = node.querySelector(".shape-text, .frame-name");
   const tableState = shapeType === "shape-table" ? node.__tableState : null;
   const steppedBpFill = opts.steppedBpFill || null;
   const steppedBpStageSet = steppedBpFill ? new Set(steppedBpFill.stages) : null;
@@ -23378,7 +23396,7 @@ function syncFormatPanel() {
     return;
   }
   const cs = getComputedStyle(panelShape);
-  const text = panelShape.querySelector(".shape-text");
+  const text = panelShape.querySelector(".shape-text, .frame-name");
   if (panelShape.dataset.shapeType === "shape-freedraw") {
     if (fpFillEnabled) fpFillEnabled.checked = false;
     if (fpGradientEnabled) fpGradientEnabled.checked = false;
@@ -23525,7 +23543,7 @@ function adjustShapeTextFontSizesBy(delta) {
       changed = true;
       return;
     }
-    const text = node.querySelector(".shape-text");
+    const text = node.querySelector(".shape-text, .frame-name");
     if (!text) return;
     adjustShapeTextContentFontSizesBy(text, step);
     layoutConnectorPoints(node);
@@ -23616,7 +23634,7 @@ function applyFormat(opts = {}) {
       applyFormatPanelToShape(node, { ...opts, steppedBpFill, groupMode: true });
     });
     if (formatSource && isTextPaddingFormatControl(formatSource)) {
-      const firstText = shapes.map((node) => node.querySelector(".shape-text")).find(Boolean);
+      const firstText = shapes.map((node) => node.querySelector(".shape-text, .frame-name")).find(Boolean);
       if (firstText) syncTextPaddingControlsFromText(firstText);
     }
     renderConnectors();
@@ -23676,7 +23694,7 @@ function applyFormat(opts = {}) {
     }
     return;
   }
-  const text = selectedShape.querySelector(".shape-text");
+  const text = selectedShape.querySelector(".shape-text, .frame-name");
   const fillEnabled = fpFillEnabled ? fpFillEnabled.checked : true;
   const gradientEnabled = fillEnabled && fpGradientEnabled ? fpGradientEnabled.checked : false;
   const fillDirection = fpFillType ? fpFillType.value : "horizontal";
@@ -24048,6 +24066,15 @@ safeOn(shareEmailInput, "keydown", (e) => {
     closeShareModal();
   }
 });
+
+desktop.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || isWorkspaceReadOnly() || (!shapePlaceTool && !frameToolActive)) return;
+  if (e.target.closest("#formatPanel, .format-panel, .objects-toolbar, .desktop-toolbar")) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  if (shapePlaceTool) startShapePlaceDraw(e);
+  else startFrameDraw(e);
+}, true);
 
 desktop.addEventListener("pointerdown", (e) => {
   if (e.button !== 0) return;
@@ -24604,7 +24631,7 @@ function applyHorizontalAlignForCurrentSelection(h) {
   let changed = false;
   shapes.forEach((node) => {
     if (node.dataset.shapeType === "shape-bitrix-card" && window.BitrixChart?.applyCardTextAlign) {
-      const text = node.querySelector(".shape-text");
+      const text = node.querySelector(".shape-text, .frame-name");
       const keepV = text?.dataset?.valign || keepVFromUi;
       changed = window.BitrixChart.applyCardTextAlign(node, nextH, keepV, { groupMode: shapes.length > 1 }) || changed;
       return;
@@ -24613,7 +24640,7 @@ function applyHorizontalAlignForCurrentSelection(h) {
       changed = node.__tableApi.applyFromFormatPanel() || changed;
       return;
     }
-    const text = node.querySelector(".shape-text");
+    const text = node.querySelector(".shape-text, .frame-name");
     if (!text) return;
     // Keep shape V if set; otherwise keep whatever the V button currently shows.
     applyTextAlign(text, nextH, text.dataset.valign || keepVFromUi);
@@ -24643,7 +24670,7 @@ function applyVerticalAlignForCurrentSelection(v) {
   let changed = false;
   shapes.forEach((node) => {
     if (node.dataset.shapeType === "shape-bitrix-card" && window.BitrixChart?.applyCardTextAlign) {
-      const text = node.querySelector(".shape-text");
+      const text = node.querySelector(".shape-text, .frame-name");
       const keepH = text?.dataset?.halign || keepHFromUi;
       changed = window.BitrixChart.applyCardTextAlign(node, keepH, nextV, { groupMode: shapes.length > 1 }) || changed;
       return;
@@ -24652,7 +24679,7 @@ function applyVerticalAlignForCurrentSelection(v) {
       changed = node.__tableApi.applyFromFormatPanel() || changed;
       return;
     }
-    const text = node.querySelector(".shape-text");
+    const text = node.querySelector(".shape-text, .frame-name");
     if (!text) return;
     applyTextAlign(text, text.dataset.halign || keepHFromUi, nextV);
     changed = true;
@@ -24986,6 +25013,13 @@ document.addEventListener("keydown", (e) => {
     redoAction();
     return;
   }
+  if (!typing && editable && isFrameShape(selectedShape) && !frameToolActive && !shapePlaceTool
+      && !window.DrawTools?.isDrawToolEngaged?.() && !mod && !e.altKey
+      && (isPrintableKeyEvent(e) || e.key === "Enter")) {
+    e.preventDefault();
+    beginFrameNameEdit(selectedShape, e.key === "Enter" ? null : e.key);
+    return;
+  }
   if (!typing && !mod && !e.shiftKey && !e.altKey && key === "f") {
     if (!editable) return;
     e.preventDefault();
@@ -24993,15 +25027,15 @@ document.addEventListener("keydown", (e) => {
     showHint(frameToolActive ? "Инструмент «Фрейм»: нарисуйте область на столе" : "Инструмент «Фрейм» выключен", "warning", 1800);
     return;
   }
-  if (!typing && key === "Escape" && frameToolActive) {
+  if (!typing && key === "escape" && frameToolActive) {
     setFrameToolActive(false);
     return;
   }
-  if (!typing && key === "Escape" && shapePlaceTool) {
+  if (!typing && key === "escape" && shapePlaceTool) {
     setShapePlaceToolActive(null);
     return;
   }
-  if (!typing && key === "Escape" && window.DrawTools?.isDrawToolEngaged?.()) {
+  if (!typing && key === "escape" && window.DrawTools?.isDrawToolEngaged?.()) {
     window.DrawTools.deactivateAll();
     showHint("Инструмент рисования/лазера выключен", "warning", 1400);
     return;
