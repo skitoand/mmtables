@@ -39,6 +39,7 @@ jobs:
           node tests/test_document_save.cjs
           node tests/test_mindmap_connectors.cjs
           node tests/test_image_crop.cjs
+          node tests/test_public_copy.cjs
           bash -n scripts/deploy_prod.sh
           git diff --check
   deploy:
