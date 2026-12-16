@@ -1099,7 +1099,7 @@ def _require_edit_lock(conn, doc_id, session_id):
     return True, _get_edit_lock(conn, doc_id)
 
 
-def _atomic_update_layout(conn, doc_id, layout_json, base_updated_at, name=None):
+def _atomic_update_layout(conn, doc_id, layout_json, base_updated_at, name=None, *, commit=True):
     """Optimistic lock: update only if updated_at still matches the client's base.
 
     Returns (fresh_row_dict_or_none, error_code_or_none, server_updated_at).
@@ -1141,7 +1141,8 @@ def _atomic_update_layout(conn, doc_id, layout_json, base_updated_at, name=None)
             (doc_id,),
         ).fetchone()
         return fresh, "conflict", fresh["updated_at"] if fresh else server_ts
-    conn.commit()
+    if commit:
+        conn.commit()
     fresh = conn.execute(
         "SELECT id, updated_at, layout_json, name FROM user_documents WHERE id = ?",
         (doc_id,),
@@ -2587,7 +2588,7 @@ def save_layout():
     if len(existing_raw) > 500 and len(layout_json) < 200:
         conn.close()
         return jsonify({"error": "refusing_empty_overwrite", "serverUpdatedAt": row["updated_at"]}), 409
-    fresh, err, server_ts = _atomic_update_layout(conn, row["id"], layout_json, base_updated_at)
+    fresh, err, server_ts = _atomic_update_layout(conn, row["id"], layout_json, base_updated_at, commit=False)
     if err == "not_found":
         conn.close()
         return jsonify({"error": "not_found"}), 404
@@ -2610,14 +2611,42 @@ def save_layout():
                 "message": "Документ уже изменён в другом окне или у другого пользователя.",
             }
         ), 409
+    # The lock check, versioned write and handoff share the same SQLite transaction.
+    # A late save after cancellation is still a valid save, but cannot move the lock.
+    transferred = False
+    request_id = payload.get("transferRequestId")
+    if request_id:
+        pending = _pending_edit_request(conn, row["id"])
+        if (pending and pending["id"] == request_id and _is_takeover(pending)
+                and pending["user_email"] == _normalize_email(row["owner_email"])):
+            _transfer_lock(conn, row["id"], pending)
+            transferred = True
+    conn.commit()
     conn.close()
     session["active_document_id"] = row["id"]
-    return jsonify({"ok": True, "updatedAt": fresh["updated_at"] if fresh else None})
+    return jsonify(ok=True, updatedAt=fresh["updated_at"], transferred=transferred)
+
+
+def _transfer_lock(conn, key, pending):
+    email, sid, name = pending["user_email"], pending["session_id"], pending["display_name"]
+    conn.execute("DELETE FROM document_edit_locks WHERE document_id=?", (key,))
+    conn.execute("DELETE FROM document_presence WHERE document_id=?", (key,))
+    _acquire_edit_lock(conn, key, email, name, sid)
+    conn.execute("INSERT INTO document_presence(document_id,user_email,display_name,session_id) VALUES(?,?,?,?)",
+                 (key, email, name, sid))
+
+
+def _is_takeover(pending):
+    # Only the server issues IDs. Existing unprefixed requests remain voluntary.
+    return pending is not None and pending["id"].startswith("force:")
 
 
 def _pending_edit_request(conn, doc_id):
-    conn.execute("DELETE FROM edit_requests WHERE document_id = ? AND created_at < datetime('now', '-2 minutes')", (doc_id,))
-    return conn.execute("SELECT * FROM edit_requests WHERE document_id = ? ORDER BY rowid LIMIT 1", (doc_id,)).fetchone()
+    conn.execute("""DELETE FROM edit_requests WHERE document_id = ? AND
+                    (created_at < datetime('now', '-2 minutes') OR
+                     (id GLOB 'force:*' AND created_at <= datetime('now', '-30 seconds')))""", (doc_id,))
+    return conn.execute("""SELECT * FROM edit_requests WHERE document_id = ?
+                           ORDER BY (id GLOB 'force:*') DESC, rowid LIMIT 1""", (doc_id,)).fetchone()
 
 
 @app.post("/api/docs/<doc_id>/edit-transfer")
@@ -2650,34 +2679,28 @@ def edit_transfer(doc_id):
         if action in ("request", "force"):
             if not lock or mine or lock["session_id"] != data.get("holderId") or lock["user_email"] != data.get("holderEmail"):
                 return jsonify(error="holder_changed"), 409
-            if action == "request":
-                request_id = secrets.token_hex(16)
-                conn.execute("""INSERT INTO edit_requests(id, document_id, session_id, user_email, display_name)
-                                VALUES(?,?,?,?,?) ON CONFLICT(document_id,user_email,session_id)
-                                DO UPDATE SET id=excluded.id, created_at=CURRENT_TIMESTAMP""",
-                             (request_id, key, sid, email, name))
-                conn.commit()
-                return jsonify(requestId=request_id, canForce=_normalize_email(doc["owner_email"]) == email,
-                               holderName=lock["display_name"] or lock["user_email"])
-        else:
-            if not mine:
-                return jsonify(error="holder_required"), 403
-            if not pending or pending["id"] != data.get("requestId"):
-                return jsonify(error="request_expired"), 409
-            email, sid, name = pending["user_email"], pending["session_id"], pending["display_name"]
-            target = _get_doc_for_user(conn, email, key)
-            if action == "decline" or not target or not _is_role_at_least(target["role"], ROLE_EDITOR):
-                conn.execute("DELETE FROM edit_requests WHERE id=?", (pending["id"],))
-                conn.commit()
-                if action != "decline":
-                    return jsonify(error="access_changed"), 409
-                return jsonify(ok=True)
-        # Replace the lock and its presence together. Deletion invalidates all other requests.
-        conn.execute("DELETE FROM document_edit_locks WHERE document_id=?", (key,))
-        conn.execute("DELETE FROM document_presence WHERE document_id=?", (key,))
-        _acquire_edit_lock(conn, key, email, name, sid)
-        conn.execute("INSERT INTO document_presence(document_id,user_email,display_name,session_id) VALUES(?,?,?,?)",
-                     (key, email, name, sid))
+            request_id = ("force:" if action == "force" else "") + secrets.token_hex(16)
+            conn.execute("""INSERT INTO edit_requests(id, document_id, session_id, user_email, display_name)
+                            VALUES(?,?,?,?,?) ON CONFLICT(document_id,user_email,session_id)
+                            DO UPDATE SET id=excluded.id, created_at=CURRENT_TIMESTAMP""",
+                         (request_id, key, sid, email, name))
+            conn.commit()
+            return jsonify(requestId=request_id, canForce=_normalize_email(doc["owner_email"]) == email,
+                           holderName=lock["display_name"] or lock["user_email"])
+        if not mine:
+            return jsonify(error="holder_required"), 403
+        if not pending or pending["id"] != data.get("requestId"):
+            return jsonify(error="request_expired"), 409
+        if action == "approve" and _is_takeover(pending):
+            return jsonify(error="save_required"), 409
+        target = _get_doc_for_user(conn, pending["user_email"], key)
+        if action == "decline" or not target or not _is_role_at_least(target["role"], ROLE_EDITOR):
+            conn.execute("DELETE FROM edit_requests WHERE id=?", (pending["id"],))
+            conn.commit()
+            if action != "decline":
+                return jsonify(error="access_changed"), 409
+            return jsonify(ok=True)
+        _transfer_lock(conn, key, pending)
         conn.commit()
         return jsonify(ok=True)
     finally:
@@ -2767,7 +2790,8 @@ def doc_presence(doc_id):
                 "selfRegistered": lock_acquired,
                 "canForce": _normalize_email(row["owner_email"]) == email,
                 "waiting": waiting,
-                "editRequest": {"id": pending["id"], "name": pending["display_name"]} if lock_acquired and pending else None,
+                "editRequest": {"id": pending["id"], "name": pending["display_name"]} if lock_acquired and pending and not _is_takeover(pending) else None,
+                "saveForTransfer": pending["id"] if lock_acquired and _is_takeover(pending) else None,
                 "mode": effective_mode,
                 "lockAcquired": lock_acquired,
                 "editLock": edit_lock,

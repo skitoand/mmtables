@@ -573,8 +573,9 @@ const documentSaveQueue = DocumentSave.createQueue({
     if (!sameEditor()) throw new Error("save_editor_changed");
     const send = () => fetchJson("/api/layout", {
       method: "POST", headers: {"Content-Type": "application/json"}, silent: true,
+      signal: job.transferSignal,
       body: JSON.stringify({layout: job.layout, documentId: job.docId,
-        baseUpdatedAt: base, sessionId: job.sessionId})
+        baseUpdatedAt: base, sessionId: job.sessionId, transferRequestId: job.transferRequestId})
     });
     try { return await send(); }
     catch (error) {
@@ -4986,7 +4987,7 @@ function offerEditTransfer(holder, canForce) {
 function forceTransferButton(who, target) {
   return ["Забрать редактирование", () => {
     showTransferDialog("confirm", "Забрать редактирование?",
-      `${who} перейдёт в режим просмотра. Последние изменения могли ещё не сохраниться на сервере.`,
+      `Сначала сохраним изменения редактора (${who}). Затем вы получите актуальную версию, а редактор перейдёт в режим просмотра. Если сохранение не удастся, редактирование останется у него.`,
       [["Отмена", waitingForEdit ? showWaitingForEdit : closeTransferDialog],
        ["Забрать редактирование", () => sendEditTransfer("force", target), "danger"]]);
   }];
@@ -4995,6 +4996,11 @@ function forceTransferButton(who, target) {
 function showWaitingForEdit() {
   const {id, target, canForce, who} = waitingForEdit;
   const actions = [["Отменить запрос", () => sendEditTransfer("cancel", {requestId: id})]];
+  if (waitingForEdit.forced) {
+    showTransferDialog("waiting", "Сохраняем изменения",
+      `Ждём подтверждения сохранения от редактора (${who}). Если за 30 секунд ответ не придёт, передача отменится.`, actions);
+    return;
+  }
   if (canForce) actions.push(forceTransferButton(who, target));
   showTransferDialog("waiting", "Запрос отправлен", `Ждём ответа от редактора (${who}). Запрос действует две минуты.`, actions);
 }
@@ -5006,6 +5012,52 @@ function showIncomingEditRequest(incoming) {
     `${incoming.name} просит передать редактирование. При передаче мы сохраним ваши изменения и переключим вас в режим просмотра.`,
     [["Сохранить и передать", () => answer("approve"), "primary"], ["Отклонить", () => answer("decline")]]);
   transferDialog.dataset.requestId = incoming.id;
+}
+
+async function saveBeforeTakeover(requestId) {
+  if (transferBusy) return;
+  const key = documentSaveKey();
+  const url = `/api/docs/${encodeURIComponent(currentDocumentId)}/edit-transfer`;
+  const sessionId = ensurePresenceSessionId();
+  transferBusy = true;
+  showTransferDialog("saving", "Владелец забирает редактирование",
+    "Сохраняем ваши изменения перед переходом в режим просмотра.", []);
+  const dialog = transferDialog;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30000);
+  try {
+    if (!canEditCurrentDocument()) throw Error("locked");
+    desktop.querySelectorAll('.shape-text[contenteditable="true"]').forEach(text => finishInlineShapeEditing(text));
+    finishConnectorLabelEditing();
+    // Flush blur handlers and any in-flight autosave before taking the final snapshot.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await Promise.race([
+      documentSaveQueue.idle(),
+      new Promise(resolve => controller.signal.addEventListener("abort", resolve, {once: true}))
+    ]);
+    if (controller.signal.aborted || key !== documentSaveKey() || !canEditCurrentDocument()) throw Error("locked");
+    const result = await persistCurrentDocument(null, {requestId, signal: controller.signal});
+    if (key !== documentSaveKey()) return;
+    if (result?.transferred) {
+      setDocumentOpenMode("view");
+      flashDocumentModeBadge({text: "Изменения сохранены. Владелец забрал редактирование.", durationMs: 6500});
+    } else if (result?.updatedAt) {
+      flashDocumentModeBadge({text: "Изменения сохранены. Передача отменена.", durationMs: 5000});
+    } else {
+      throw Error("unsaved");
+    }
+  } catch {
+    // Cancel only this request. A lost acknowledgement may also mean the grant already committed.
+    if (key === documentSaveKey()) {
+      showHint("Не удалось подтвердить сохранение перед передачей.", "error", 5500);
+      void fetchJson(url, {method: "POST", headers: {"Content-Type": "application/json"}, silent: true,
+        body: JSON.stringify({action: "decline", requestId, sessionId})}).catch(() => {});
+    }
+  } finally {
+    clearTimeout(timeout);
+    if (transferDialog === dialog) closeTransferDialog();
+    transferBusy = false;
+  }
 }
 
 async function sendEditTransfer(action, params) {
@@ -5032,12 +5084,9 @@ async function sendEditTransfer(action, params) {
     });
     if (docId !== currentDocumentId) return;
     closeTransferDialog();
-    if (action === "request") {
-      waitingForEdit = {id: result.requestId, target: params, canForce: result.canForce, who: result.holderName};
+    if (action === "request" || action === "force") {
+      waitingForEdit = {forced: action === "force", id: result.requestId, target: params, canForce: result.canForce, who: result.holderName};
       showWaitingForEdit();
-    } else if (action === "force") {
-      waitingForEdit = null;
-      await requestDocumentEditMode();
     } else if (action === "approve") {
       setDocumentOpenMode("view");
       flashDocumentModeBadge({text: "Редактирование передано. Вы в режиме просмотра.", durationMs: 5000});
@@ -5106,13 +5155,14 @@ async function beatDocumentPresence(heartbeat = false) {
     if (!data || !stillCurrent()) return null;
     if (waitingForEdit) {
       if (data.waiting) return;
+      const forced = waitingForEdit.forced;
       waitingForEdit = null;
       closeTransferDialog();
       if (data.lockAcquired) {
-        if (await requestDocumentEditMode()) flashDocumentModeBadge({text: "Запрос принят. Вы можете редактировать документ.", durationMs: 5000});
+        if (await requestDocumentEditMode()) flashDocumentModeBadge({text: forced ? "Изменения сохранены. Вы можете редактировать документ." : "Запрос принят. Вы можете редактировать документ.", durationMs: 5000});
         return;
       }
-      flashDocumentModeBadge({text: "Запрос отклонён или больше не действует.", durationMs: 5000});
+      flashDocumentModeBadge({text: forced ? "Нет подтверждения сохранения. Редактирование не передано." : "Запрос отклонён или больше не действует.", durationMs: 5000});
     }
     const lost = editLockOwned && requested === "edit" && !data.lockAcquired;
     if (lost) {
@@ -5131,6 +5181,8 @@ async function beatDocumentPresence(heartbeat = false) {
       closeTransferDialog();
       flashDocumentModeBadge({text: holder ? `Теперь документ редактирует ${holder.name}. Вы в режиме просмотра.` : "Редактирование завершено. Вы в режиме просмотра.", durationMs: 7500});
       if (documentDirtyKeys.has(documentSaveKey())) showDocumentSaveNotice("locked");
+    } else if (acquired && data.saveForTransfer && heartbeat && !documentEditSyncPending) {
+      await saveBeforeTakeover(data.saveForTransfer);
     } else if (acquired && data.editRequest && !documentEditSyncPending) {
       showIncomingEditRequest(data.editRequest);
     } else if (transferDialog?.dataset.kind === "incoming") {
@@ -5150,7 +5202,7 @@ async function beatDocumentPresence(heartbeat = false) {
 }
 
 async function resumeDocumentPresence() {
-  if (document.visibilityState === 'hidden' || documentOpenMode !== 'edit') return;
+  if (transferBusy || document.visibilityState === 'hidden' || documentOpenMode !== 'edit') return;
   const key = documentSaveKey();
   await beatDocumentPresence();
   if (key === documentSaveKey() && canEditCurrentDocument() && autoSaveEnabled &&
@@ -5283,7 +5335,7 @@ async function reloadCurrentDocumentFromServer({ quiet = false } = {}) {
   return true;
 }
 
-async function persistCurrentDocument(layoutOverride = null) {
+async function persistCurrentDocument(layoutOverride = null, transfer = null) {
   if (!canEditCurrentDocument()) return;
   clearTimeout(pendingPersistTimer);
   pendingPersistTimer = null;
@@ -5310,16 +5362,15 @@ async function persistCurrentDocument(layoutOverride = null) {
   if (currentUser) {
     const job = {key: documentSaveKey(), account: documentSaveAccount(), docId: docIdAtSave,
       name: currentDocumentName, layout, base: documentSaveQueue.version(documentSaveKey()) || currentDocumentUpdatedAt,
-      sessionId: ensurePresenceSessionId()};
+      sessionId: ensurePresenceSessionId(), transferRequestId: transfer?.requestId, transferSignal: transfer?.signal};
     stashDocumentDraft(job);
     try {
-      await documentSaveQueue.enqueue(job);
+      return await documentSaveQueue.enqueue(job);
     } catch (error) {
       // A stale version is never permission to replace the user's canvas.
       if (documentSaveKey() === job.key) showDocumentSaveNotice(error.status === 409 ? "conflict" : error.status === 403 ? "locked" : "network");
       throw error;
     }
-    return;
   }
   const store = ensureLocalDocStore();
   const doc = getLocalDocById(docIdAtSave) || store.documents[0];

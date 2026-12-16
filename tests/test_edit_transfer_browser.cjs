@@ -48,10 +48,43 @@ require('./workspace_browser.cjs')(async ({browser, context, base}) => {
   await button(owner,'Отмена').click();
   await editing(editor,true);
   await button(owner,'Отменить запрос').waitFor();
-  await button(owner,'Забрать редактирование').click();
-  await button(owner,'Забрать редактирование').click();
+  await editor.evaluate(() => { autoSaveEnabled = false; });
+  const shape = editor.locator('[data-shape-id="last-change"]');
+  await shape.evaluate(node => startInlineShapeEditing(node));
+  await shape.locator('.shape-text').fill('Изменения до ошибки');
+  let rejected = false;
+  await editor.route('**/api/layout', route => {
+    if (!route.request().postDataJSON().transferRequestId) return route.continue();
+    rejected = true;
+    return route.fulfill({status:503, json:{error:'test_unavailable'}});
+  });
+  const take = async () => {
+    await button(owner,'Забрать редактирование').click();
+    await button(owner,'Забрать редактирование').click();
+  };
+  await take();
+  await button(owner,'Отменить запрос').waitFor();
+  await owner.locator('dialog.edit-transfer').waitFor({state:'hidden'});
+  assert.ok(rejected);
+  await editing(owner,false);
+  await editing(editor,true);
+  await editor.unroute('**/api/layout');
+  await shape.evaluate(node => startInlineShapeEditing(node));
+  await shape.locator('.shape-text').fill('Несохранённая правка при перехвате');
+  let resume;
+  const blocked = new Promise(resolve => { resume = resolve; });
+  await editor.route('**/api/layout', async route => {
+    if (route.request().postDataJSON().transferRequestId) await blocked;
+    await route.continue();
+  });
+  await pencil(owner);
+  await take();
+  await editor.locator('dialog[data-kind="saving"]').waitFor();
+  await editing(owner,false);
+  resume();
   await editing(owner,true);
   await editing(editor,false);
+  assert.match(await owner.locator('[data-shape-id="last-change"]').innerText(), /Несохранённая правка при перехвате/);
   assert.deepEqual(errors,[]);
   console.log('WebKit: decline, save and approve, cancel confirmation, owner takeover passed');
 }).catch(e => {console.error(e);process.exitCode=1;});
