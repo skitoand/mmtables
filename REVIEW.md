@@ -1,5 +1,13 @@
 # Review — журнал выкладок MIndMapTable
 
+## 2026-12-16 — единая ссылка на документ
+
+- В прод опубликован `2543cbd5f1d72feb5f7e716277a0248c122b3187` из [PR 31](https://github.com/skitoand/mmtables/pull/31). [GitHub Actions](https://github.com/skitoand/mmtables/actions/runs/49807573277).
+- Резервная копия `/opt/apps/backups/mmtable-PROD-BACKUP-20261216-132722-before-deploy.tar.gz`.
+- Адрес листа совпадает с копируемой ссылкой. Участник получает свою роль, остальным доступен просмотр при включённом общем доступе. Действующие старые ссылки перенаправляют на документ.
+- Локально прошли 55 тестов Python и проверки JavaScript. В Firefox проверены вход из гостевого просмотра, режим редактора, смена роли и отключение общего доступа.
+- На проде verify и deploy успешны. Опубликованный app.js совпал с коммитом. В Firefox гость открыл лист по обычной ссылке с ролью читателя, проверена форма входа.
+
 ## 2026-12-14 — публичная ссылка на текущий лист, тикет №00224
 
 - В прод опубликован `f920efdf883e007e2ce13cdb03058cce2680afa0` из [PR 29](https://github.com/skitoand/mmtables/pull/29). [GitHub Actions](https://github.com/skitoand/mmtables/actions/runs/49334021574).
