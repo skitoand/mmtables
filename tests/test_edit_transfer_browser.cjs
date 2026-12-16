@@ -1,0 +1,57 @@
+const assert = require('node:assert/strict');
+require('./workspace_browser.cjs')(async ({browser, context, base}) => {
+  const errors = [];
+  async function open(ctx, email) {
+    const response = await ctx.request.post(base + '/auth/register', {data:{email, password:'transfer-test-123'}});
+    assert.ok(response.ok(), await response.text());
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(12000);
+    page.on('pageerror', e => errors.push(e.message));
+    page.on('dialog', d => d.accept());
+    await page.goto(base);
+    await page.waitForFunction(() => typeof currentDocumentId !== 'undefined' && currentDocumentId);
+    return page;
+  }
+  const owner = await open(context, 'owner@example.test');
+  const editor = await open(await browser.newContext(), 'editor@example.test');
+  const id = await owner.evaluate(() => currentDocumentId);
+  await owner.evaluate(async id => {await openDocumentById(id);}, id);
+  const grant = await context.request.post(base + '/api/docs/' + id + '/access',
+    {data:{email:'editor@example.test',role:'editor',name:'Сергей'}});
+  assert.ok(grant.ok(), await grant.text());
+  await editor.evaluate(async id => {await loadDocumentsIndex(); await openDocumentById(id);}, id);
+  for (const page of [owner,editor]) await page.evaluate(() => setObjectsToolbarPreferred(true));
+  const pencil = page => page.locator('.doc-mode-btn[data-mode="edit"]').click();
+  const button = (page, text) => page.locator('dialog.edit-transfer').getByRole('button',{name:text,exact:true});
+  const editing = (page, expected) => page.waitForFunction(value => canEditCurrentDocument() === value,expected);
+  await pencil(owner);
+  await editing(owner,true);
+  await pencil(editor);
+  await button(editor,'Отправить запрос').waitFor();
+  assert.equal(await button(editor,'Забрать редактирование').count(),0);
+  await button(editor,'Отправить запрос').click();
+  await button(owner,'Отклонить').click();
+  await editor.locator('dialog.edit-transfer').waitFor({state:'hidden'});
+  await editing(owner,true);
+  await pencil(editor);
+  await button(editor,'Отправить запрос').click();
+  await button(owner,'Сохранить и передать').waitFor();
+  await owner.evaluate(() => {createShapeRectangle({id:'last-change', text:'Последняя правка'});});
+  await button(owner,'Сохранить и передать').click();
+  await editing(editor,true);
+  await editing(owner,false);
+  await editor.locator('[data-shape-id="last-change"]').waitFor();
+  await pencil(owner);
+  await button(owner,'Отправить запрос').click();
+  await button(editor,'Отклонить').waitFor();
+  await button(owner,'Забрать редактирование').click();
+  await button(owner,'Отмена').click();
+  await editing(editor,true);
+  await button(owner,'Отменить запрос').waitFor();
+  await button(owner,'Забрать редактирование').click();
+  await button(owner,'Забрать редактирование').click();
+  await editing(owner,true);
+  await editing(editor,false);
+  assert.deepEqual(errors,[]);
+  console.log('WebKit: decline, save and approve, cancel confirmation, owner takeover passed');
+}).catch(e => {console.error(e);process.exitCode=1;});

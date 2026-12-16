@@ -45,6 +45,7 @@ def steal():
     mm._release_edit_lock(conn, doc_id, conn.execute('SELECT session_id FROM document_edit_locks WHERE document_id=?',(doc_id,)).fetchone()[0])
     conn.commit()
     mm._acquire_edit_lock(conn, doc_id, email, 'Other editor', 'other-editor')
+    conn.commit()
     conn.close()
     return {'ok':True}
 
