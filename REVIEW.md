@@ -1,5 +1,13 @@
 # Review — журнал выкладок MIndMapTable
 
+## 2026-12-16 — короткие ссылки и панель просмотра
+
+- Опубликован `8fc6bbcc27b6f0b392061f45ddf7a3c8112b1bc4` из [PR 33](https://github.com/skitoand/mmtables/pull/33). [GitHub Actions](https://github.com/skitoand/mmtables/actions/runs/49817733118).
+- Резервная копия `/opt/apps/backups/mmtable-PROD-BACKUP-20261216-141817-before-deploy.tar.gz`.
+- Первый лист открывается по `/ID`, остальные по `/ID/номер`. Сохранена поддержка старых адресов. Убрано наложение кнопки комментариев на меню и скрыты недоступные действия на панели просмотра.
+- Локально прошли 55 тестов Python и проверки JS. В Firefox проверены два листа, роли и встроенная панель.
+- На проде verify и deploy успешны. app.js и styles.css совпали с коммитом. В Firefox проверены оба формата ссылки, роль гостя и вид панели при масштабе 84%.
+
 ## 2026-12-16 — единая ссылка на документ
 
 - В прод опубликован `2543cbd5f1d72feb5f7e716277a0248c122b3187` из [PR 31](https://github.com/skitoand/mmtables/pull/31). [GitHub Actions](https://github.com/skitoand/mmtables/actions/runs/49807573277).
