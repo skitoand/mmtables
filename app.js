@@ -367,10 +367,6 @@ function getDesktopZoom() {
 function getShapeSelectionPadWorld() {
   return SHAPE_SELECTION_PAD / getDesktopZoom();
 }
-function getConnArrowOffsetWorld(node) {
-  const screenOffset = node && isBpProcessStage(node) ? BP_CONN_ARROW_OFFSET : CONN_ARROW_OFFSET;
-  return screenOffset / getDesktopZoom();
-}
 const DEFAULT_CHEVRON_INSET_DEPTH = 18;
 const MIN_CHEVRON_INSET_DEPTH = 6;
 const MAX_CHEVRON_INSET_DEPTH = 40;
@@ -573,8 +569,9 @@ const documentSaveQueue = DocumentSave.createQueue({
     if (!sameEditor()) throw new Error("save_editor_changed");
     const send = () => fetchJson("/api/layout", {
       method: "POST", headers: {"Content-Type": "application/json"}, silent: true,
+      signal: job.transferSignal,
       body: JSON.stringify({layout: job.layout, documentId: job.docId,
-        baseUpdatedAt: base, sessionId: job.sessionId})
+        baseUpdatedAt: base, sessionId: job.sessionId, transferRequestId: job.transferRequestId})
     });
     try { return await send(); }
     catch (error) {
@@ -1081,12 +1078,6 @@ function restoreViewportStateImmediate(state, repeat = 3) {
   };
   apply();
 }
-function setViewportScrollImmediate(left, top, repeat = 3) {
-  restoreViewportStateImmediate({
-    left: Math.max(0, Number(left) || 0),
-    top: Math.max(0, Number(top) || 0)
-  }, repeat);
-}
 function restoreViewportState(state, opts = {}) {
   if (!viewportEl || !state) return;
   const repeat = Math.max(1, Number(opts.repeat) || 1);
@@ -1345,14 +1336,14 @@ function updateDesktopExtent() {
   updateConnectorLayerSize();
   window.DrawTools?.onDesktopExtentChanged?.();
 }
-function applyZoom() {
+function applyZoom({ scaleOnly = false } = {}) {
   updateDesktopExtent();
   zoomLabel.textContent = `${Math.round(zoom * 100)}%`;
   syncViewportDesktopBackground();
-  relayoutAllBpProcesses();
+  if (!scaleOnly) relayoutAllBpProcesses();
   syncAllLiftedControlsPositions();
   updateGroupSelectionBox();
-  relayoutAllConnectorPoints();
+  if (!scaleOnly) relayoutAllConnectorPoints();
 }
 function relayoutAllConnectorPoints() {
   if (!desktop) return;
@@ -3659,8 +3650,8 @@ function flushCurrentSheetLayout(layoutOverride = null) {
   sheet.layout = cloneLayout(layoutOverride || getCurrentLayout());
 }
 
-function buildDocumentLayoutPayload() {
-  flushCurrentSheetLayout();
+function buildDocumentLayoutPayload({sheetFlushed = false} = {}) {
+  if (!sheetFlushed) flushCurrentSheetLayout();
   return {
     schemaVersion: DOCUMENT_LAYOUT_SCHEMA_VERSION,
     activeSheetId: currentSheetId,
@@ -3708,6 +3699,7 @@ function nextDocumentSheetId() {
 }
 
 async function switchToSheet(sheetId, opts = {}) {
+  finishWheelZoom();
   const targetId = Math.max(1, Number(sheetId) || 0);
   if (!targetId || sameSheetId(targetId, currentSheetId)) return false;
   const targetSheet = getDocumentSheetById(targetId);
@@ -4662,15 +4654,14 @@ function stashDocumentDraft(job) {
   if (!stored && documentSaveKey() === job.key) showDocumentSaveNotice('storage');
   return stored;
 }
-function stashCurrentDocumentDraft() {
+function stashCurrentDocumentDraft({sheetFlushed = false} = {}) {
   if (!currentUser || !currentDocumentId || guestPublicView || documentRecoveryPendingKey === documentSaveKey()) return;
   if (!documentDirtyKeys.has(documentSaveKey())) return;
-  flushCurrentSheetLayout();
   const key = documentSaveKey();
   const draft = documentDrafts.read(key);
   return stashDocumentDraft({key, docId: currentDocumentId, account: documentSaveAccount(), name: currentDocumentName,
     base: documentSaveQueue.isBlocked(key) && draft ? draft.base : documentSaveQueue.version(key) || currentDocumentUpdatedAt,
-    layout: buildDocumentLayoutPayload()});
+    layout: buildDocumentLayoutPayload({sheetFlushed})});
 }
 function presentationArchiveKey() { return documentSaveKey() + '\npresentation'; }
 async function syncPresentationArchiveMenu() {
@@ -4986,7 +4977,7 @@ function offerEditTransfer(holder, canForce) {
 function forceTransferButton(who, target) {
   return ["Забрать редактирование", () => {
     showTransferDialog("confirm", "Забрать редактирование?",
-      `${who} перейдёт в режим просмотра. Последние изменения могли ещё не сохраниться на сервере.`,
+      `Сначала сохраним изменения редактора (${who}). Затем вы получите актуальную версию, а редактор перейдёт в режим просмотра. Если сохранение не удастся, редактирование останется у него.`,
       [["Отмена", waitingForEdit ? showWaitingForEdit : closeTransferDialog],
        ["Забрать редактирование", () => sendEditTransfer("force", target), "danger"]]);
   }];
@@ -4995,6 +4986,11 @@ function forceTransferButton(who, target) {
 function showWaitingForEdit() {
   const {id, target, canForce, who} = waitingForEdit;
   const actions = [["Отменить запрос", () => sendEditTransfer("cancel", {requestId: id})]];
+  if (waitingForEdit.forced) {
+    showTransferDialog("waiting", "Сохраняем изменения",
+      `Ждём подтверждения сохранения от редактора (${who}). Если за 30 секунд ответ не придёт, передача отменится.`, actions);
+    return;
+  }
   if (canForce) actions.push(forceTransferButton(who, target));
   showTransferDialog("waiting", "Запрос отправлен", `Ждём ответа от редактора (${who}). Запрос действует две минуты.`, actions);
 }
@@ -5006,6 +5002,52 @@ function showIncomingEditRequest(incoming) {
     `${incoming.name} просит передать редактирование. При передаче мы сохраним ваши изменения и переключим вас в режим просмотра.`,
     [["Сохранить и передать", () => answer("approve"), "primary"], ["Отклонить", () => answer("decline")]]);
   transferDialog.dataset.requestId = incoming.id;
+}
+
+async function saveBeforeTakeover(requestId) {
+  if (transferBusy) return;
+  const key = documentSaveKey();
+  const url = `/api/docs/${encodeURIComponent(currentDocumentId)}/edit-transfer`;
+  const sessionId = ensurePresenceSessionId();
+  transferBusy = true;
+  showTransferDialog("saving", "Владелец забирает редактирование",
+    "Сохраняем ваши изменения перед переходом в режим просмотра.", []);
+  const dialog = transferDialog;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30000);
+  try {
+    if (!canEditCurrentDocument()) throw Error("locked");
+    desktop.querySelectorAll('.shape-text[contenteditable="true"]').forEach(text => finishInlineShapeEditing(text));
+    finishConnectorLabelEditing();
+    // Flush blur handlers and any in-flight autosave before taking the final snapshot.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await Promise.race([
+      documentSaveQueue.idle(),
+      new Promise(resolve => controller.signal.addEventListener("abort", resolve, {once: true}))
+    ]);
+    if (controller.signal.aborted || key !== documentSaveKey() || !canEditCurrentDocument()) throw Error("locked");
+    const result = await persistCurrentDocument(null, {requestId, signal: controller.signal});
+    if (key !== documentSaveKey()) return;
+    if (result?.transferred) {
+      setDocumentOpenMode("view");
+      flashDocumentModeBadge({text: "Изменения сохранены. Владелец забрал редактирование.", durationMs: 6500});
+    } else if (result?.updatedAt) {
+      flashDocumentModeBadge({text: "Изменения сохранены. Передача отменена.", durationMs: 5000});
+    } else {
+      throw Error("unsaved");
+    }
+  } catch {
+    // Cancel only this request. A lost acknowledgement may also mean the grant already committed.
+    if (key === documentSaveKey()) {
+      showHint("Не удалось подтвердить сохранение перед передачей.", "error", 5500);
+      void fetchJson(url, {method: "POST", headers: {"Content-Type": "application/json"}, silent: true,
+        body: JSON.stringify({action: "decline", requestId, sessionId})}).catch(() => {});
+    }
+  } finally {
+    clearTimeout(timeout);
+    if (transferDialog === dialog) closeTransferDialog();
+    transferBusy = false;
+  }
 }
 
 async function sendEditTransfer(action, params) {
@@ -5032,12 +5074,9 @@ async function sendEditTransfer(action, params) {
     });
     if (docId !== currentDocumentId) return;
     closeTransferDialog();
-    if (action === "request") {
-      waitingForEdit = {id: result.requestId, target: params, canForce: result.canForce, who: result.holderName};
+    if (action === "request" || action === "force") {
+      waitingForEdit = {forced: action === "force", id: result.requestId, target: params, canForce: result.canForce, who: result.holderName};
       showWaitingForEdit();
-    } else if (action === "force") {
-      waitingForEdit = null;
-      await requestDocumentEditMode();
     } else if (action === "approve") {
       setDocumentOpenMode("view");
       flashDocumentModeBadge({text: "Редактирование передано. Вы в режиме просмотра.", durationMs: 5000});
@@ -5106,13 +5145,14 @@ async function beatDocumentPresence(heartbeat = false) {
     if (!data || !stillCurrent()) return null;
     if (waitingForEdit) {
       if (data.waiting) return;
+      const forced = waitingForEdit.forced;
       waitingForEdit = null;
       closeTransferDialog();
       if (data.lockAcquired) {
-        if (await requestDocumentEditMode()) flashDocumentModeBadge({text: "Запрос принят. Вы можете редактировать документ.", durationMs: 5000});
+        if (await requestDocumentEditMode()) flashDocumentModeBadge({text: forced ? "Изменения сохранены. Вы можете редактировать документ." : "Запрос принят. Вы можете редактировать документ.", durationMs: 5000});
         return;
       }
-      flashDocumentModeBadge({text: "Запрос отклонён или больше не действует.", durationMs: 5000});
+      flashDocumentModeBadge({text: forced ? "Нет подтверждения сохранения. Редактирование не передано." : "Запрос отклонён или больше не действует.", durationMs: 5000});
     }
     const lost = editLockOwned && requested === "edit" && !data.lockAcquired;
     if (lost) {
@@ -5131,6 +5171,8 @@ async function beatDocumentPresence(heartbeat = false) {
       closeTransferDialog();
       flashDocumentModeBadge({text: holder ? `Теперь документ редактирует ${holder.name}. Вы в режиме просмотра.` : "Редактирование завершено. Вы в режиме просмотра.", durationMs: 7500});
       if (documentDirtyKeys.has(documentSaveKey())) showDocumentSaveNotice("locked");
+    } else if (acquired && data.saveForTransfer && heartbeat && !documentEditSyncPending) {
+      await saveBeforeTakeover(data.saveForTransfer);
     } else if (acquired && data.editRequest && !documentEditSyncPending) {
       showIncomingEditRequest(data.editRequest);
     } else if (transferDialog?.dataset.kind === "incoming") {
@@ -5150,7 +5192,7 @@ async function beatDocumentPresence(heartbeat = false) {
 }
 
 async function resumeDocumentPresence() {
-  if (document.visibilityState === 'hidden' || documentOpenMode !== 'edit') return;
+  if (transferBusy || document.visibilityState === 'hidden' || documentOpenMode !== 'edit') return;
   const key = documentSaveKey();
   await beatDocumentPresence();
   if (key === documentSaveKey() && canEditCurrentDocument() && autoSaveEnabled &&
@@ -5234,6 +5276,7 @@ async function requestDocumentEditMode() {
 }
 
 async function requestDocumentViewMode() {
+  finishWheelZoom();
   if (!currentUser || !currentDocumentId || guestPublicView) return false;
   if (canEditCurrentDocument() && autoSaveEnabled) {
     try {
@@ -5283,7 +5326,7 @@ async function reloadCurrentDocumentFromServer({ quiet = false } = {}) {
   return true;
 }
 
-async function persistCurrentDocument(layoutOverride = null) {
+async function persistCurrentDocument(layoutOverride = null, transfer = null) {
   if (!canEditCurrentDocument()) return;
   clearTimeout(pendingPersistTimer);
   pendingPersistTimer = null;
@@ -5310,16 +5353,15 @@ async function persistCurrentDocument(layoutOverride = null) {
   if (currentUser) {
     const job = {key: documentSaveKey(), account: documentSaveAccount(), docId: docIdAtSave,
       name: currentDocumentName, layout, base: documentSaveQueue.version(documentSaveKey()) || currentDocumentUpdatedAt,
-      sessionId: ensurePresenceSessionId()};
+      sessionId: ensurePresenceSessionId(), transferRequestId: transfer?.requestId, transferSignal: transfer?.signal};
     stashDocumentDraft(job);
     try {
-      await documentSaveQueue.enqueue(job);
+      return await documentSaveQueue.enqueue(job);
     } catch (error) {
       // A stale version is never permission to replace the user's canvas.
       if (documentSaveKey() === job.key) showDocumentSaveNotice(error.status === 409 ? "conflict" : error.status === 403 ? "locked" : "network");
       throw error;
     }
-    return;
   }
   const store = ensureLocalDocStore();
   const doc = getLocalDocById(docIdAtSave) || store.documents[0];
@@ -12244,17 +12286,17 @@ function getSheetWindowContentAtClientPoint(clientX, clientY) {
   if (!desktop || !Number.isFinite(clientX) || !Number.isFinite(clientY)) return null;
   let best = null;
   let bestZ = -Infinity;
-  desktop.querySelectorAll(".sheet-window").forEach((node) => {
+  for (const node of desktop.getElementsByClassName("sheet-window")) {
     const vp = node.querySelector(".sheet-frame-viewport");
-    if (!vp) return;
+    if (!vp) continue;
     const rect = vp.getBoundingClientRect();
-    if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) return;
+    if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) continue;
     const z = Number(node.style.zIndex || 0);
     if (z >= bestZ) {
       bestZ = z;
       best = node;
     }
-  });
+  }
   return best;
 }
 
@@ -14956,7 +14998,9 @@ function layoutConnectorPoints(node) {
   if (!box) return;
   const w = node.offsetWidth;
   const h = node.offsetHeight;
-  const arrowOffset = getConnArrowOffsetWorld(node);
+  // CSS keeps the controls at a fixed screen distance when only zoom changes.
+  const gap = isBpProcessStage(node) ? BP_CONN_ARROW_OFFSET : CONN_ARROW_OFFSET;
+  const offset = `${gap}px / var(--desktop-zoom, 1)`;
   const pts = {
     n: [w / 2, 0], ne: [w, 0], e: [w, h / 2], se: [w, h],
     s: [w / 2, h], sw: [0, h], w: [0, h / 2], nw: [0, 0]
@@ -14968,23 +15012,17 @@ function layoutConnectorPoints(node) {
     p.style.top = `${v[1]}px`;
   });
   const arrows = {
-    n: [w / 2, -arrowOffset, "↑"],
-    e: [w + arrowOffset, h / 2, "→"],
-    s: [w / 2, h + arrowOffset, "↓"],
-    w: [-arrowOffset, h / 2, "←"]
+    n: [`${w / 2}px`, `calc(-${offset})`, "↑"],
+    e: [`calc(${w}px + ${offset})`, `${h / 2}px`, "→"],
+    s: [`${w / 2}px`, `calc(${h}px + ${offset})`, "↓"],
+    w: [`calc(-${offset})`, `${h / 2}px`, "←"]
   };
-  box.querySelectorAll(".conn-arrow").forEach((a) => {
-    const v = arrows[a.dataset.anchor];
+  box.querySelectorAll(".conn-arrow, .conn-plus").forEach((button) => {
+    const v = arrows[button.dataset.anchor];
     if (!v) return;
-    a.style.left = `${v[0]}px`;
-    a.style.top = `${v[1]}px`;
-    a.textContent = v[2];
-  });
-  box.querySelectorAll(".conn-plus").forEach((btn) => {
-    const v = arrows[btn.dataset.anchor];
-    if (!v) return;
-    btn.style.left = `${v[0]}px`;
-    btn.style.top = `${v[1]}px`;
+    button.style.left = v[0];
+    button.style.top = v[1];
+    if (button.classList.contains("conn-arrow") && button.textContent !== v[2]) button.textContent = v[2];
   });
 }
 
@@ -22843,7 +22881,7 @@ function scheduleLayoutSave(opts = {}) {
   }
   flushCurrentSheetLayout();
   if (currentUser && currentDocumentId) documentDirtyKeys.add(documentSaveKey());
-  stashCurrentDocumentDraft();
+  stashCurrentDocumentDraft({sheetFlushed: true});
   if (autoSaveEnabled) {
     scheduleDocumentPersist(immediate ? 0 : 700);
   }
@@ -22910,6 +22948,7 @@ function flushPendingLayoutSave() {
 }
 
 function applyLayout(data) {
+  cancelWheelZoom();
   if (!data || (!Array.isArray(data.windows) && !Array.isArray(data.shapes))) return false;
   const layout = migrateLayout(data);
   clearSelection();
@@ -24299,6 +24338,7 @@ window.addEventListener("blur", () => {
   syncConnectorModifierChrome();
 });
 window.addEventListener("beforeunload", (event) => {
+  finishWheelZoom();
   stashCurrentDocumentDraft();
   flushPendingLayoutSave();
   if (currentUser && currentDocumentId &&
@@ -25595,42 +25635,107 @@ function scrollViewportByWheel(event) {
   return true;
 }
 
-function zoomAroundClientPoint(clientX, clientY, nextZoom) {
-  markViewportInteracted();
-  const vz = viewportEl.getBoundingClientRect();
-  const localClientX = clientX - vz.left;
-  const localClientY = clientY - vz.top;
-  const prevZoom = zoom;
-  const worldX = (viewportEl.scrollLeft + localClientX) / prevZoom;
-  const worldY = (viewportEl.scrollTop + localClientY) / prevZoom;
-  zoomToWorldPoint(worldX, worldY, clientX, clientY, nextZoom);
+// Keep the logical surface and its children intact during a pinch. Only the
+// outer scroll range and the surface transform change on an animation frame.
+function paintWheelZoom() {
+  const g = wheelZoomGesture;
+  if (!g) return;
+  g.frame = 0;
+  zoom = g.target;
+  desktop.style.width = `${Math.ceil(g.width * zoom)}px`;
+  desktop.style.height = `${Math.ceil(g.height * zoom)}px`;
+  g.surface.style.transform = `scale(${zoom})`;
+  zoomLabel.textContent = `${Math.round(zoom * 100)}%`;
+  viewportEl.scrollTo(g.worldX * zoom - g.x, g.worldY * zoom - g.y);
+  if (desktopStyleState.borderEnabled) {
+    const grid = Math.max(1, desktopStyleState.gridSize * zoom);
+    const offset = `${-viewportEl.scrollLeft}px ${-viewportEl.scrollTop}px`;
+    const gradient = desktopStyleState.fillEnabled && desktopStyleState.gradientEnabled;
+    viewportEl.style.backgroundSize = (gradient ? "100% 100%, " : "") + `${grid}px ${grid}px, ${grid}px ${grid}px`;
+    viewportEl.style.backgroundPosition = (gradient ? "0px 0px, " : "") + `${offset}, ${offset}`;
+  }
 }
 
-function zoomToWorldPoint(worldX, worldY, clientX, clientY, nextZoom) {
+function cancelWheelZoom() {
+  const g = wheelZoomGesture;
+  if (!g) return;
+  cancelAnimationFrame(g.frame);
+  clearTimeout(g.timer);
+  g.surface.style.willChange = g.willChange;
+  wheelZoomGesture = null;
+}
+
+function finishWheelZoom() {
+  const g = wheelZoomGesture;
+  if (!g) return;
+  if (g.frame) {
+    cancelAnimationFrame(g.frame);
+    paintWheelZoom();
+  }
+  cancelWheelZoom();
+  applyZoom({scaleOnly: true});
+  saveViewportState();
+  if (g.startZoom !== zoom && g.editable && canEditCurrentDocument() && g.docId === currentDocumentId && g.sheetId === currentSheetId) {
+    saveLayout();
+  }
+}
+
+function queueWheelZoom(event) {
+  const delta = clamp(event.deltaY, -WHEEL_ZOOM_MAX_DELTA, WHEEL_ZOOM_MAX_DELTA);
+  if (!delta) return;
+  const target = clamp((wheelZoomGesture?.target ?? zoom) * Math.exp(-delta * WHEEL_ZOOM_SENSITIVITY), 0.4, 2);
+  if (!wheelZoomGesture) {
+    if (zoom === target) return;
+    const rect = viewportEl.getBoundingClientRect();
+    const surface = getDesktopSurface();
+    wheelZoomGesture = {
+      surface, willChange: surface.style.willChange,
+      width: parseFloat(surface.style.width) || surface.offsetWidth,
+      height: parseFloat(surface.style.height) || surface.offsetHeight,
+      left: rect.left, top: rect.top,
+      worldX: (viewportEl.scrollLeft + event.clientX - rect.left) / zoom,
+      worldY: (viewportEl.scrollTop + event.clientY - rect.top) / zoom,
+      startZoom: zoom, frame: 0, timer: 0,
+      editable: canEditCurrentDocument(), docId: currentDocumentId, sheetId: currentSheetId
+    };
+    surface.style.willChange = "transform";
+  }
+  const g = wheelZoomGesture;
+  g.x = event.clientX - g.left;
+  g.y = event.clientY - g.top;
+  // Accumulate all deltas even when several events arrive in one frame.
+  g.target = target;
+  if (!g.frame) g.frame = requestAnimationFrame(paintWheelZoom);
+  clearTimeout(g.timer);
+  g.timer = setTimeout(finishWheelZoom, 160);
+}
+
+function zoomAroundClientPoint(clientX, clientY, nextZoom) {
   markViewportInteracted();
-  const vz = viewportEl.getBoundingClientRect();
-  const localClientX = clientX - vz.left;
-  const localClientY = clientY - vz.top;
+  const rect = viewportEl.getBoundingClientRect();
+  const x = clientX - rect.left;
+  const y = clientY - rect.top;
+  const worldX = (viewportEl.scrollLeft + x) / zoom;
+  const worldY = (viewportEl.scrollTop + y) / zoom;
   zoom = clamp(nextZoom, 0.4, 2);
-  applyZoom();
-  setViewportScrollImmediate(
-    (worldX * zoom) - localClientX,
-    (worldY * zoom) - localClientY,
-    4
-  );
+  applyZoom({scaleOnly: true});
+  viewportEl.scrollTo(worldX * zoom - x, worldY * zoom - y);
 }
 
 zoomInBtn.addEventListener("click", () => {
+  finishWheelZoom();
   const vz = viewportEl.getBoundingClientRect();
   zoomAroundClientPoint(vz.left + vz.width / 2, vz.top + vz.height / 2, zoom * 1.05);
   saveLayout();
 });
 zoomOutBtn.addEventListener("click", () => {
+  finishWheelZoom();
   const vz = viewportEl.getBoundingClientRect();
   zoomAroundClientPoint(vz.left + vz.width / 2, vz.top + vz.height / 2, zoom / 1.05);
   saveLayout();
 });
 resetZoomBtn.addEventListener("click", () => {
+  finishWheelZoom();
   stopViewportStabilizer();
   const vz = viewportEl.getBoundingClientRect();
   zoomAroundClientPoint(vz.left + vz.width / 2, vz.top + vz.height / 2, 1);
@@ -25655,27 +25760,14 @@ viewportEl.addEventListener("wheel", (e) => {
   }
   markViewportInteracted();
   if (!zoomModifier) {
+    finishWheelZoom();
     scrollViewportByWheel(e);
     return;
   }
   e.preventDefault();
   e.stopPropagation();
   if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-  const delta = clamp(e.deltaY, -WHEEL_ZOOM_MAX_DELTA, WHEEL_ZOOM_MAX_DELTA);
-  const factor = Math.exp(-delta * WHEEL_ZOOM_SENSITIVITY);
-  const now = performance.now();
-  const gestureExpired = !wheelZoomGesture || (now - wheelZoomGesture.ts) > 140;
-  if (gestureExpired) {
-    wheelZoomGesture = {
-      ts: now,
-      worldX: (viewportEl.scrollLeft + (e.clientX - viewportEl.getBoundingClientRect().left)) / Math.max(0.001, Number(zoom) || 1),
-      worldY: (viewportEl.scrollTop + (e.clientY - viewportEl.getBoundingClientRect().top)) / Math.max(0.001, Number(zoom) || 1)
-    };
-  } else {
-    wheelZoomGesture.ts = now;
-  }
-  zoomToWorldPoint(wheelZoomGesture.worldX, wheelZoomGesture.worldY, e.clientX, e.clientY, zoom * factor);
-  saveLayout();
+  queueWheelZoom(e);
 }, { passive: false, capture: true });
 
 // Safari pinch gestures over an embedded window must not zoom the page/desktop.
@@ -25700,6 +25792,7 @@ document.addEventListener("keydown", (event) => {
 }, true);
 
 // Pan workspace with middle mouse button (wheel click).
+viewportEl.addEventListener("pointerdown", finishWheelZoom, {capture: true});
 viewportEl.addEventListener("pointerdown", (e) => {
   markViewportInteracted();
   if (e.button !== 1) return;
@@ -25729,6 +25822,7 @@ const stopViewportPan = () => {
 viewportEl.addEventListener("pointerup", stopViewportPan);
 viewportEl.addEventListener("pointercancel", stopViewportPan);
 viewportEl.addEventListener("scroll", () => {
+  if (wheelZoomGesture) return;
   syncViewportDesktopBackground();
   saveViewportState();
 }, { passive: true });

@@ -120,9 +120,34 @@ class SafeCollabSaveTests(unittest.TestCase):
         self.assertEqual(transfer(self.client, "owner", "approve", requestId=rid).status_code, 200)
         self.assertEqual(self.client.post("/api/layout", json=save).status_code, 403)
         self.assertEqual(transfer(self.client, "owner", "force", **target).status_code, 409)
-        self.assertEqual(transfer(self.client, "owner", "force", holderId="b", holderEmail=email).status_code, 200)
-        save["sessionId"] = "b"
+        def force():
+            return transfer(self.client, "owner", "force", holderId="b", holderEmail=email).get_json()["requestId"]
+
+        rid = force()
+        self.assertEqual(self.client.post("/api/layout", json=save).status_code, 403)
+        self.assertEqual(transfer(editor, "b", "approve", requestId=rid).status_code, 409)
+        beat = editor.post(url + "/presence", json={"sessionId":"b", "mode":"edit", "heartbeat":True}).get_json()
+        self.assertEqual(beat["saveForTransfer"], rid)
+        self.assertIsNone(beat["editRequest"])
+        save.update(sessionId="b", transferRequestId=rid)
+        stale = dict(save, baseUpdatedAt="stale")
+        self.assertEqual(editor.post("/api/layout", json=stale).status_code, 409)
+        self.assertEqual(self.client.post("/api/layout", json=dict(save, sessionId="owner")).status_code, 403)
+        conn = self.srv._db()
+        conn.execute("UPDATE edit_requests SET created_at=datetime('now','-31 seconds') WHERE id=?", (rid,))
+        conn.commit()
+        conn.close()
+        late = editor.post("/api/layout", json=save).get_json()
+        self.assertFalse(late["transferred"])
+        rid = force()
+        save.update(baseUpdatedAt=late["updatedAt"], transferRequestId=rid)
+        save["layout"]["sheets"][0]["layout"]["shapes"][0]["x"] = 777
+        final = editor.post("/api/layout", json=save).get_json()
+        self.assertTrue(final["transferred"])
         self.assertEqual(editor.post("/api/layout", json=save).status_code, 403)
+        current = self.client.get(url).get_json()["document"]["layout"]
+        self.assertEqual(current["sheets"][0]["layout"]["shapes"][0]["x"], 777)
+        self.assertTrue(self._acquire_edit(key, "owner")["lockAcquired"])
 
     def test_atomic_conflict_blocks_stale_save(self):
         create = self.client.post("/api/docs", json={"name": "Collab Doc", "layout": self._blank_layout()})
