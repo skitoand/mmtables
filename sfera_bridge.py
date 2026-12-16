@@ -81,7 +81,7 @@ def register_sfera_bridge(app, deps):
         return {
             "id": row["id"],
             "name": row["name"],
-            "url": f"{base_url}/d/{row['id']}" if base_url else f"/d/{row['id']}",
+            "url": f"{base_url}/{row['id']}",
         }
 
     @app.route("/api/sfera/bridge/documents", methods=["POST"])

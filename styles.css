@@ -1059,8 +1059,10 @@ body.workspace-readonly .bp-stage-controls{display:none!important}
   outline-offset:2px;
   box-shadow:0 0 0 4px rgba(34,197,94,.28),0 0 18px rgba(34,197,94,.42)
 }
-body.workspace-guest-public .toolbar-compact #undoBtn,
-body.workspace-guest-public .toolbar-compact #redoBtn{display:none}
+body.workspace-readonly .toolbar-compact #undoBtn,
+body.workspace-readonly .toolbar-compact #redoBtn,
+#fileCommentsBtn[hidden],
+#embedCommentsBtn[hidden]{display:none}
 body.workspace-guest-public #formatPanel{display:none!important}
 .guest-public-hidden{display:none!important}
 body.dark .share-public-block{background:#0f172a;border-color:#334155}

@@ -20,6 +20,7 @@ from authlib.integrations.flask_client import OAuth
 from dotenv import load_dotenv
 from flask import Flask, g, jsonify, make_response, redirect, request, send_from_directory, session
 from werkzeug.middleware.proxy_fix import ProxyFix
+from werkzeug.routing import BaseConverter
 
 from api_v1 import register_api_v1
 from mcp_http import register_mcp
@@ -127,6 +128,14 @@ SHAREABLE_ROLES = {ROLE_ADMIN, ROLE_EDITOR, ROLE_COMMENTER, ROLE_READER}
 DOC_ID_SHORT_RE = r"[0-9a-f]{12}"
 DOC_ID_UUID_RE = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 DOC_ID_RE = re.compile(rf"^({DOC_ID_SHORT_RE}|{DOC_ID_UUID_RE})$", re.IGNORECASE)
+
+
+class DocumentIdConverter(BaseConverter):
+    # Leave asset paths and API routes to Flask's existing handlers.
+    regex = rf"(?i:{DOC_ID_SHORT_RE}|{DOC_ID_UUID_RE})"
+
+
+app.url_map.converters["docid"] = DocumentIdConverter
 
 
 def _is_valid_doc_id(doc_id):
@@ -1254,7 +1263,7 @@ def _public_link_info(row):
     if not row:
         return {"enabled": False, "path": None, "url": None}
     enabled = bool(row["public_link_enabled"]) and bool(row["public_link_token"])
-    path = f"/d/{row['id']}" if enabled else None
+    path = f"/{row['id']}" if enabled else None
     url = _app_base_url() + path if path else None
     return {"enabled": enabled, "path": path, "url": url, "token": row["public_link_token"] if enabled else None}
 
@@ -1496,6 +1505,7 @@ def spa_auth():
     return send_from_directory(BASE_DIR, "index.html")
 
 
+@app.route("/<docid:doc_id>")
 @app.route("/d/<doc_id>")
 def spa_document(doc_id):
     if not _is_valid_doc_id(doc_id):
@@ -1503,6 +1513,7 @@ def spa_document(doc_id):
     return _spa_index_response({"X-Robots-Tag": "noindex, nofollow"})
 
 
+@app.route("/<docid:doc_id>/<sheet_id>")
 @app.route("/d/<doc_id>/<sheet_id>")
 def spa_document_sheet(doc_id, sheet_id):
     if not _is_valid_doc_id(doc_id):
@@ -1525,8 +1536,8 @@ def spa_public(token, doc_id=None):
     if not row:
         return "Ссылка недействительна или отключена.", 404
     sheet = request.args.get("sheet", "")
-    suffix = f"/{sheet}" if re.fullmatch(r"[1-9][0-9]*", sheet) else ""
-    response = redirect(f"/d/{row['id']}{suffix}")
+    suffix = f"/{sheet}" if sheet != "1" and re.fullmatch(r"[1-9][0-9]*", sheet) else ""
+    response = redirect(f"/{row['id']}{suffix}")
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -1688,7 +1699,7 @@ def login_sfera_open():
     if request.args.get("embed") == "sfera":
         session["sfera_embedded"] = True
     suffix = "?embed=sfera" if request.args.get("embed") == "sfera" else ""
-    response = redirect(f"/d/{document_id}{suffix}")
+    response = redirect(f"/{document_id}{suffix}")
     response.headers["Cache-Control"] = "no-store"
     return response
 
