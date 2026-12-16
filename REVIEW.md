@@ -1,5 +1,12 @@
 # Review — журнал выкладок MIndMapTable
 
+## 2026-12-16 — рисование внутри фреймов и поверх объектов
+
+- Опубликован `dcdbadcc4e64f576b08df5afb07d07ec6137e889` из [PR 39](https://github.com/skitoand/mmtables/pull/39). [GitHub Actions](https://github.com/skitoand/mmtables/actions/runs/49873924348) завершил verify и deploy успешно.
+- Резервная копия до обновления `/opt/apps/backups/mmtable-PROD-BACKUP-20261216-183714-before-deploy.tar.gz`. Первая попытка установила файлы, затем истекло время проверки публичного URL. Перед повторным деплоем того же SHA создана копия `/opt/apps/backups/mmtable-PROD-BACKUP-20261216-184130-before-deploy.tar.gz`.
+- Фигуры, линии и фреймы можно рисовать подряд поверх объектов до Escape или смены режима. Новые объекты получают родительский фрейм при создании.
+- Прошли 56 тестов Python, тесты фреймов и масштаба. Публичные index.html, app.js и styles.css совпали с коммитом, /api/me вернул HTTP 200. В WebKit и Firefox с этими файлами и изолированной БД проверены кнопки панели, курсор, повторное рисование, вложенность, Escape и перезагрузка при масштабе 90%.
+
 ## 2026-12-16 — сохранение перед перехватом и масштабирование на тачпаде
 
 - Опубликован `c1c90ff2874dda841d5d993de9fa790edfc1f1cf` из [PR 37](https://github.com/skitoand/mmtables/pull/37). В [GitHub Actions](https://github.com/skitoand/mmtables/actions/runs/49871822989) успешно завершены verify и deploy.
