@@ -27,7 +27,8 @@ module.exports = async function withWorkspace(run) {
       server.once('exit', code => reject(Error(`Fixture exited ${code}: ${errors}`)));
       setTimeout(() => reject(Error(errors || 'Fixture timeout')), 15000).unref();
     });
-    browser = await playwright.webkit.launch({ headless: true });
+    const engine = process.env.TEST_ENGINE === "firefox" ? playwright.firefox : playwright.webkit;
+    browser = await engine.launch({ headless: true });
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
     const base = `http://127.0.0.1:${port}`;
     await run({browser, context, base});
