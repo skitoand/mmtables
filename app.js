@@ -94,7 +94,6 @@ const shareGeneralHint = $("shareGeneralHint");
 const shareGeneralRole = $("shareGeneralRole");
 const sharePublicCopyBtn = $("sharePublicCopyBtn");
 const shareSearchLabel = shareEmailInput ? shareEmailInput.closest(".share-search") : null;
-let sharePublicLinkInfo = null;
 let shareModalDocName = "";
 let shareAccessCache = [];
 let shareContactsCache = [];
@@ -264,7 +263,6 @@ let shapeCounter = 1;
 let shapeSpawnStep = 0;
 let zoom = 1;
 let guestPublicView = false;
-let guestPublicToken = "";
 var currentUser = null;
 let hintTimer = null;
 let currentDocumentRole = null;
@@ -3740,7 +3738,7 @@ async function switchToSheet(sheetId, opts = {}) {
   resetHistoryStacks();
   renderSheetSwitcher();
   syncSheetSwitcherPanel(!!opts.keepPanelOpen);
-  if (opts.updateUrl !== false && currentDocumentId && !guestPublicView) {
+  if (opts.updateUrl !== false && currentDocumentId) {
     navigateToDocument(currentDocumentId, { sheetId: currentSheetId, replace: opts.replace !== false });
   }
   if (canEditCurrentDocument() && autoSaveEnabled) {
@@ -4262,19 +4260,10 @@ function parseAppRoute(pathname = window.location.pathname) {
   if (path === "/register") return { mode: "register" };
   const docWithSheetRe = new RegExp(`^/d/(${DOC_ID_PATTERN})/([1-9][0-9]*)$`, "i");
   const docIdRe = new RegExp(`^/d/(${DOC_ID_PATTERN})$`, "i");
-  const publicLegacyRe = new RegExp(`^/p/(${DOC_ID_PATTERN})/([^/]+)$`, "i");
-  const publicShortRe = /^\/p\/([0-9a-f]{12})$/i;
   let match = path.match(docWithSheetRe);
   if (match) return { mode: "document", docId: match[1], sheetId: Number(match[2]) || 1 };
   match = path.match(docIdRe);
   if (match) return { mode: "document", docId: match[1], sheetId: null };
-  match = path.match(publicLegacyRe);
-  if (match) return { mode: "public", docId: match[1], token: match[2], sheetId: null };
-  match = path.match(publicShortRe);
-  if (match) {
-    const sheet = new URLSearchParams(window.location.search).get("sheet");
-    return { mode: "public", token: match[1], sheetId: /^[1-9]\d*$/.test(sheet) ? Number(sheet) : null };
-  }
   return { mode: "home" };
 }
 
@@ -4283,12 +4272,8 @@ function buildDocumentPath(docId, sheetId = 1) {
   return `/d/${encodeURIComponent(docId)}/${sid}`;
 }
 
-function buildPublicPath(token) {
-  return `/p/${encodeURIComponent(token)}`;
-}
-
 function navigateToDocument(docId, opts = {}) {
-  if (!docId || guestPublicView) return;
+  if (!docId) return;
   const sheetId = Math.max(1, Number(opts.sheetId ?? currentSheetId) || 1);
   let path = buildDocumentPath(docId, sheetId);
   if (document.body.classList.contains('sfera-embedded')) {
@@ -4361,10 +4346,6 @@ function canShareCurrentDocument() {
   return !guestPublicView && currentUser && ["owner", "admin", "editor"].includes(role);
 }
 
-function canManagePublicLinkCurrentDocument() {
-  return canShareCurrentDocument();
-}
-
 function canEditCurrentDocument() {
   if (documentRecoveryPendingKey && documentRecoveryPendingKey === documentSaveKey()) return false;
   if (guestPublicView) return false;
@@ -4398,7 +4379,6 @@ function canResolveComments() {
 function exitGuestPublicView() {
   if (!guestPublicView) return false;
   guestPublicView = false;
-  guestPublicToken = "";
   return true;
 }
 
@@ -4464,7 +4444,6 @@ function updateWorkspaceAccessBanner() {
   };
 
   // Authenticated mode status lives in #editLockBadge only.
-  // Guest public link keeps a single quiet label without action buttons.
   if (!guestPublicView) {
     removeBanner();
     return;
@@ -4484,6 +4463,14 @@ function updateWorkspaceAccessBanner() {
   const text = document.createElement("span");
   text.textContent = "Сейчас режим просмотра";
   banner.appendChild(text);
+  if (!currentUser) {
+    const login = document.createElement("button");
+    login.type = "button";
+    login.className = "workspace-view-mode-edit";
+    login.textContent = "Войти";
+    login.onclick = () => openAuthModal("login");
+    banner.appendChild(login);
+  }
 }
 
 function escapeHtml(value) {
@@ -5262,16 +5249,22 @@ async function prepareDocumentSwitch(nextDocId) {
 
 async function openDocumentById(docId, opts = {}) {
   if (!docId) return false;
-  if (guestPublicView) {
-    if (!currentUser) return false;
-    exitGuestPublicView();
-  }
-  const openMode = opts.mode === "edit" ? "edit" : "view";
+  if (guestPublicView && !currentUser) return false;
   if (await prepareDocumentSwitch(docId) === false) return false;
   await stopDocumentPresence();
   editLockWarnedDocId = null;
   if (currentUser) {
-    const data = await fetchJson(`/api/docs/${encodeURIComponent(docId)}/activate`, { method: "POST" });
+    let data;
+    try {
+      data = await fetchJson(`/api/docs/${encodeURIComponent(docId)}/activate`, { method: "POST" });
+    } catch (err) {
+      if (opts.mode === "auto" && err.status === 404) return openSharedDocument(docId, opts.sheetId);
+      throw err;
+    }
+    exitGuestPublicView();
+    const wantsEdit = opts.mode === "edit" ||
+      (opts.mode === "auto" && ["owner", "admin", "editor"].includes(data.activeDocumentRole));
+    const openMode = wantsEdit ? "edit" : "view";
     clearTimeout(pendingPersistTimer);
     pendingPersistTimer = null;
     const nextId = data.document?.id || data.activeDocumentId || docId;
@@ -5299,7 +5292,7 @@ async function openDocumentById(docId, opts = {}) {
     } else {
       await loadCurrentDocument({ startPresence: false });
     }
-    navigateToDocument(currentDocumentId, { sheetId: currentSheetId, ...opts });
+    navigateToDocument(currentDocumentId, { ...opts, sheetId: currentSheetId });
     syncWorkspaceAccessMode();
     await startDocumentPresence(openMode);
     refreshObjectsToolbarForMode();
@@ -5314,29 +5307,31 @@ async function openDocumentById(docId, opts = {}) {
   }
   const loaded = await activateDocumentRecord(docId, opts);
   if (loaded !== false) {
-    navigateToDocument(currentDocumentId, { sheetId: currentSheetId, ...opts });
+    navigateToDocument(currentDocumentId, { ...opts, sheetId: currentSheetId });
     syncWorkspaceAccessMode();
   }
   return loaded;
 }
 
-async function loadPublicDocument(route = {}) {
-  const token = String(route.token || "").trim();
-  const docId = route.docId ? String(route.docId).trim() : "";
-  if (!token) return false;
+function openDocumentRoute({ docId, sheetId }) {
+  if (!currentUser) return openSharedDocument(docId, sheetId);
+  return openDocumentById(docId, { replace: true, sheetId, mode: "auto" });
+}
+
+async function openSharedDocument(docId, sheetId) {
+  const data = await fetchJson(`/api/public/d/${encodeURIComponent(docId)}`, { cache: "no-store" });
   guestPublicView = true;
-  guestPublicToken = token;
+  documentOpenMode = "view";
+  editLockOwned = false;
+  editLockHolder = null;
   setAuthLocked(false);
-  document.body.classList.remove("auth-locked");
-  const apiUrl = docId
-    ? `/api/public/p/${encodeURIComponent(docId)}/${encodeURIComponent(token)}`
-    : `/api/public/p/${encodeURIComponent(token)}`;
-  const data = await fetchJson(apiUrl);
-  currentDocumentId = data.documentId || docId;
+  currentDocumentId = data.documentId;
   currentDocumentName = data.documentName || "Документ";
-  currentDocumentRole = data.documentRole || "reader";
+  currentDocumentRole = "reader";
   syncCurrentDocumentTitle();
-  const loaded = applyDocumentLayout(data.layout || createBlankDocumentLayout(), route.sheetId);
+  updateCurrentDocumentCapabilities();
+  const loaded = applyDocumentLayout(data.layout || createBlankDocumentLayout(), sheetId);
+  navigateToDocument(currentDocumentId, { sheetId: currentSheetId, replace: true });
   syncWorkspaceAccessMode();
   return loaded;
 }
@@ -5346,35 +5341,12 @@ function getDocumentShareUrl() {
   return `${window.location.origin}${buildDocumentPath(currentDocumentId, currentSheetId)}`;
 }
 
-function publicSheetUrl(url, sheetId) {
-  const link = new URL(url, window.location.origin);
-  link.searchParams.set("sheet", String(sheetId));
-  return link.href;
-}
-
 async function copyDocumentShareUrl() {
-  const docId = currentDocumentId;
-  const sheetId = currentSheetId;
-  let url = getDocumentShareUrl();
+  const url = getDocumentShareUrl();
   if (!url) return;
-  let published = false;
-  if (canManagePublicLinkCurrentDocument()) {
-    try {
-      const { publicLink } = await fetchJson(`/api/docs/${encodeURIComponent(docId)}/public-link`, { cache: "no-store" });
-      if (docId !== currentDocumentId || guestPublicView) return;
-      if (publicLink.enabled) {
-        if (!publicLink.url) throw new Error("Missing public URL");
-        url = publicSheetUrl(publicLink.url, sheetId);
-        published = true;
-      }
-    } catch {
-      showHint("Не удалось проверить доступ. Попробуйте скопировать ссылку ещё раз.", "error", 4000);
-      return;
-    }
-  }
   try {
     await navigator.clipboard.writeText(url);
-    showHint(published ? "Публичная ссылка скопирована." : "Ссылка скопирована. Она работает только для участников документа.", "warning", 3500);
+    showHint("Ссылка на документ скопирована.", "warning", 1800);
   } catch {
     window.prompt("Ссылка:", url);
   }
@@ -5659,11 +5631,6 @@ function resetShareInviteField() {
 }
 
 function getShareModalCopyUrl() {
-  if (sharePublicLinkInfo && sharePublicLinkInfo.enabled && sharePublicLinkInfo.url) {
-    return getShareModalDocumentId() === currentDocumentId
-      ? publicSheetUrl(sharePublicLinkInfo.url, currentSheetId)
-      : sharePublicLinkInfo.url;
-  }
   const docId = getShareModalDocumentId();
   if (!docId) return "";
   if (docId === currentDocumentId) return getDocumentShareUrl();
@@ -6258,12 +6225,12 @@ async function publishDocumentById(docId) {
     if (url) {
       try {
         await navigator.clipboard.writeText(url);
-        showHint("Публичная ссылка включена и скопирована.", "warning", 2200);
+        showHint("Общий доступ включён. Ссылка скопирована.", "warning", 2200);
       } catch {
-        window.prompt("Публичная ссылка:", url);
+        window.prompt("Ссылка на документ:", url);
       }
     } else {
-      showHint("Публичная ссылка включена.", "warning", 1800);
+      showHint("Общий доступ включён.", "warning", 1800);
     }
     return true;
   } catch (err) {
@@ -7141,7 +7108,7 @@ function clearAuthError() {
   authErrorText.classList.add("hidden");
 }
 
-const documentAccessHint = "Документ недоступен. Попросите владельца дать вам доступ или прислать публичную ссылку через «Файл → Доступ».";
+const documentAccessHint = "Документ недоступен. Проверьте аккаунт или попросите владельца предоставить доступ.";
 
 async function submitAuthForm() {
   const email = String(authEmailInput ? authEmailInput.value : "").trim();
@@ -7167,20 +7134,19 @@ async function submitAuthForm() {
     setAuthLocked(false);
     await loadDocumentsIndex();
     const route = parseAppRoute();
-    const pending = consumePendingRoute() || (route.mode === "document" ? route : null);
+    const savedRoute = consumePendingRoute();
+    const pending = route.mode === "document" ? route : savedRoute;
     let missingAccess = false;
-    if (pending?.docId && route.mode !== "public") {
+    if (pending?.docId) {
       try {
-        await openDocumentById(pending.docId, { replace: true, sheetId: pending.sheetId });
+        await openDocumentRoute(pending);
       } catch (err) {
         if (![403, 404].includes(err.status)) throw err;
         missingAccess = true;
+        exitGuestPublicView();
         await loadRemoteLayout();
         if (currentDocumentId) navigateToDocument(currentDocumentId, { sheetId: currentSheetId, replace: true });
       }
-    } else if (route.mode === "public") {
-      // Stay on the view-only public link; personal edit access is offered via the banner button.
-      await loadPublicDocument(route);
     } else {
       await loadCurrentDocument({ startPresence: false });
       documentOpenMode = "view";
@@ -7218,7 +7184,6 @@ async function submitAuthForm() {
 function closeShareModal() {
   shareModalDocId = null;
   shareModalDocName = "";
-  sharePublicLinkInfo = null;
   shareAccessCache = [];
   resetShareInviteField();
   if (shareModal) shareModal.classList.add("hidden");
@@ -7335,7 +7300,6 @@ async function syncSharePublicLinkUi(publicLink = null) {
       info = null;
     }
   }
-  sharePublicLinkInfo = info || null;
   const enabled = !!(info && info.enabled && (info.url || info.path));
   if (shareGeneralSelect) {
     shareGeneralSelect.value = enabled ? "link" : "restricted";
@@ -7347,7 +7311,7 @@ async function syncSharePublicLinkUi(publicLink = null) {
   }
   if (shareGeneralHint) {
     shareGeneralHint.textContent = enabled
-      ? "Для просмотра без входа нажмите «Копировать ссылку». Адрес из браузера работает только для участников."
+      ? "Все по ссылке могут читать документ. Участники после входа получают права из списка выше."
       : "Доступ только у владельца и тех, кто добавлен в список выше.";
   }
   if (shareGeneralRole) {
@@ -7386,13 +7350,7 @@ async function copySharePublicLink() {
   }
   try {
     await navigator.clipboard.writeText(url);
-    showHint(
-      sharePublicLinkInfo && sharePublicLinkInfo.enabled
-        ? "Публичная ссылка скопирована."
-        : "Ссылка на документ скопирована.",
-      "warning",
-      1800
-    );
+    showHint("Ссылка на документ скопирована.", "warning", 1800);
   } catch {
     window.prompt("Ссылка:", url);
   }
@@ -25631,23 +25589,18 @@ async function finishWorkspaceInit() {
 async function bootstrapWorkspace() {
   migrateDesktopChildrenToSurface();
   const route = parseAppRoute();
-  if (route.mode === "public") {
-    await initAuth();
-    try {
-      await loadPublicDocument(route);
-    } catch (err) {
-      console.error(err);
-      showHint("Публичная ссылка недействительна или отключена.", "error", 3000);
-      clearDesktop();
-      return;
-    }
-    await finishWorkspaceInit();
-    return;
-  }
-
   await initAuth();
   if (!currentUser) {
-    if (route.mode === "document") persistPendingRoute(route);
+    if (route.mode === "document") {
+      try {
+        await openDocumentRoute(route);
+        await finishWorkspaceInit();
+        return;
+      } catch (err) {
+        if (err.status !== 404) showHint("Не удалось загрузить документ.", "error", 4000);
+      }
+      persistPendingRoute(route);
+    }
     clearDesktop();
     openAuthModal(route.mode === "register" ? "register" : "login");
     return;
@@ -25666,7 +25619,7 @@ async function bootstrapWorkspace() {
 
   try {
     if (route.mode === "document") {
-      await openDocumentById(route.docId, { replace: true, sheetId: route.sheetId });
+      await openDocumentRoute(route);
     } else {
       const loadedRemote = await loadRemoteLayout();
       if (!loadedRemote) {
@@ -25695,22 +25648,6 @@ async function bootstrapWorkspace() {
 window.addEventListener("popstate", async () => {
   const route = parseAppRoute();
   try {
-    if (route.mode === "public") {
-      await loadPublicDocument(route);
-      syncWorkspaceAccessMode();
-      return;
-    }
-    if (guestPublicView) {
-      guestPublicView = false;
-      guestPublicToken = "";
-    }
-    if (!currentUser) {
-      if (route.mode === "document") {
-        persistPendingRoute(route);
-        openAuthModal("login");
-      }
-      return;
-    }
     if (route.mode === "document" && route.docId === currentDocumentId) {
       if (route.sheetId && route.sheetId !== currentSheetId) {
         await switchToSheet(route.sheetId, { updateUrl: false });
@@ -25719,7 +25656,8 @@ window.addEventListener("popstate", async () => {
       return;
     }
     if (route.mode === "document" && route.docId !== currentDocumentId) {
-      await openDocumentById(route.docId, { replace: true, sheetId: route.sheetId });
+      if (!currentUser) return window.location.reload();
+      await openDocumentRoute(route);
       syncWorkspaceAccessMode();
     }
   } catch (err) {

@@ -22,7 +22,13 @@ class PublicReadTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
             doc = owner.get("/api/me").json["activeDocumentId"]
             endpoint = f"/api/docs/{doc}/public-link"
+            self.assertEqual(guest.get(f"/api/public/d/{doc}").status_code, 404)
             link = owner.post(endpoint, json={}).json["publicLink"]
+            self.assertEqual(link["path"], f"/d/{doc}")
+            token = link["token"]
+            old_links = [f"/p/{token}", f"/p/{doc}/{token}"]
+            for path in old_links:
+                self.assertEqual(guest.get(path + "?sheet=7").location, f"/d/{doc}/7")
             api = "/api/public" + link["path"]
             layout = owner.post(f"/api/docs/{doc}/activate").json["document"]["layout"]
             for client in (guest, account):
@@ -31,6 +37,17 @@ class PublicReadTests(unittest.TestCase):
                 self.assertEqual(data["documentRole"], "reader")
                 self.assertEqual(data["layout"], layout)
             self.assertEqual(account.post(f"/api/docs/{doc}/activate").status_code, 404)
+            activate = f"/api/docs/{doc}/activate"
+            for role in ("reader", "editor"):
+                grant = owner.post(f"/api/docs/{doc}/access", json={
+                    "email": "new@example.test", "role": role
+                })
+                self.assertEqual(grant.status_code, 200)
+                self.assertEqual(account.post(activate).json["activeDocumentRole"], role)
+                self.assertEqual(guest.get(api).json["documentRole"], "reader")
             self.assertEqual(owner.delete(endpoint).status_code, 200)
             for client in (guest, account):
                 self.assertEqual(client.get(api).status_code, 404)
+            self.assertEqual(account.post(activate).json["activeDocumentRole"], "editor")
+            for path in old_links:
+                self.assertEqual(guest.get(path).status_code, 404)
