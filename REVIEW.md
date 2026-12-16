@@ -1,5 +1,14 @@
 # Review — журнал выкладок MIndMapTable
 
+## 2026-12-16 — сохранение перед перехватом и масштабирование на тачпаде
+
+- Опубликован `c1c90ff2874dda841d5d993de9fa790edfc1f1cf` из [PR 37](https://github.com/skitoand/mmtables/pull/37). В [GitHub Actions](https://github.com/skitoand/mmtables/actions/runs/49871822989) успешно завершены verify и deploy.
+- Резервная копия `/opt/apps/backups/mmtable-PROD-BACKUP-20261216-182657-before-deploy.tar.gz` подтверждена журналом Actions.
+- Сервер сохраняет правки и передаёт редактирование владельцу в одной транзакции. Запрос без подтверждения истекает через 30 секунд.
+- При масштабировании изменения группируются по кадрам. Приложение пересчитывает границы и сохраняет масштаб после жеста.
+- Локально прошли 56 тестов Python и проверки JavaScript. В WebKit проверены передача с выключенным автосохранением, ошибка записи, блокировки и линии. В WebKit и Firefox проверено масштабирование на 160 объектах.
+- На проде SHA-256 публичных index.html, app.js и styles.css совпали с коммитом. GET /api/me и OPTIONS для edit-transfer вернули HTTP 200. WebKit загрузил app.js?v=20261216-smooth-zoom и обе новые функции. Пользовательские документы для проверки не редактировались.
+
 ## 2026-12-16 — передача редактирования и сохранение угла линии
 
 - Опубликован `dffc4f7016eca5552dd2433f763d9628ad938713` из [PR 35](https://github.com/skitoand/mmtables/pull/35). В [GitHub Actions](https://github.com/skitoand/mmtables/actions/runs/49858475558) успешно завершены verify и deploy.
