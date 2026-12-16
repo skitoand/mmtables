@@ -1,5 +1,12 @@
 # Review — журнал выкладок MIndMapTable
 
+## 2026-12-16 — отключение инструмента после первой фигуры
+
+- Опубликован `93288350683077b11da422615d76ed7947272175` из [PR 41](https://github.com/skitoand/mmtables/pull/41). Проверка и деплой в [GitHub Actions](https://github.com/skitoand/mmtables/actions/runs/49876361337) прошли успешно.
+- Резервная копия `/opt/apps/backups/mmtable-PROD-BACKUP-20261216-184851-before-deploy.tar.gz`.
+- После создания фигуры, линии или фрейма автоматически включается выделение. Сохранилась возможность рисовать поверх объектов и отменять действие через Escape.
+- Локально проверено в WebKit и Firefox. Публичные index.html, app.js и styles.css совпали с коммитом, /api/me вернул HTTP 200. WebKit с опубликованными файлами и изолированной БД прошёл проверку отключения инструмента, вложенности, Escape и перезагрузки.
+
 ## 2026-12-16 — рисование внутри фреймов и поверх объектов
 
 - Опубликован `dcdbadcc4e64f576b08df5afb07d07ec6137e889` из [PR 39](https://github.com/skitoand/mmtables/pull/39). [GitHub Actions](https://github.com/skitoand/mmtables/actions/runs/49873924348) завершил verify и deploy успешно.
