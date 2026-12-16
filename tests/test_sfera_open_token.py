@@ -52,7 +52,7 @@ class SferaOpenTokenTests(unittest.TestCase):
             follow_redirects=False,
         )
         self.assertEqual(response.status_code, 302)
-        self.assertEqual(response.headers["Location"], f"/d/{self.document_id}")
+        self.assertEqual(response.headers["Location"], f"/{self.document_id}")
         self.assertEqual(response.headers["Cache-Control"], "no-store")
 
         connection = server._db()

@@ -4258,18 +4258,14 @@ function parseAppRoute(pathname = window.location.pathname) {
   const path = String(pathname || "/");
   if (path === "/login") return { mode: "login" };
   if (path === "/register") return { mode: "register" };
-  const docWithSheetRe = new RegExp(`^/d/(${DOC_ID_PATTERN})/([1-9][0-9]*)$`, "i");
-  const docIdRe = new RegExp(`^/d/(${DOC_ID_PATTERN})$`, "i");
-  let match = path.match(docWithSheetRe);
+  const match = path.match(new RegExp(`^/(?:d/)?(${DOC_ID_PATTERN})(?:/([1-9][0-9]*))?$`, "i"));
   if (match) return { mode: "document", docId: match[1], sheetId: Number(match[2]) || 1 };
-  match = path.match(docIdRe);
-  if (match) return { mode: "document", docId: match[1], sheetId: null };
   return { mode: "home" };
 }
 
 function buildDocumentPath(docId, sheetId = 1) {
   const sid = Math.max(1, Number(sheetId) || 1);
-  return `/d/${encodeURIComponent(docId)}/${sid}`;
+  return `/${encodeURIComponent(docId)}` + (sid === 1 ? "" : `/${sid}`);
 }
 
 function navigateToDocument(docId, opts = {}) {
@@ -4519,7 +4515,10 @@ function updateCurrentDocumentCapabilities() {
   if (fileOpenBtn) fileOpenBtn.disabled = guestPublicView && !currentUser;
   if (fileCopyBtn) fileCopyBtn.disabled = guestPublicView;
   if (fileCopyLinkBtn) fileCopyLinkBtn.disabled = guestPublicView || !currentDocumentId;
-  if (fileCommentsBtn) fileCommentsBtn.disabled = guestPublicView || !canViewCommentsPanel();
+  const canViewComments = !!canViewCommentsPanel();
+  if (fileCommentsBtn) fileCommentsBtn.hidden = !canViewComments;
+  const embedComments = $("embedCommentsBtn");
+  if (embedComments) embedComments.hidden = !canViewComments || !document.body.classList.contains("sfera-embedded");
   if (addWindowBtn) addWindowBtn.disabled = !editable;
   if (shapeButton) shapeButton.disabled = !editable;
   if (undoBtn) undoBtn.disabled = !editable;
@@ -5634,7 +5633,7 @@ function getShareModalCopyUrl() {
   const docId = getShareModalDocumentId();
   if (!docId) return "";
   if (docId === currentDocumentId) return getDocumentShareUrl();
-  return `${window.location.origin}/d/${encodeURIComponent(docId)}`;
+  return `${window.location.origin}${buildDocumentPath(docId)}`;
 }
 
 function canDeleteDocument(doc) {

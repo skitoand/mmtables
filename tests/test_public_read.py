@@ -24,12 +24,13 @@ class PublicReadTests(unittest.TestCase):
             endpoint = f"/api/docs/{doc}/public-link"
             self.assertEqual(guest.get(f"/api/public/d/{doc}").status_code, 404)
             link = owner.post(endpoint, json={}).json["publicLink"]
-            self.assertEqual(link["path"], f"/d/{doc}")
+            self.assertEqual(link["path"], f"/{doc}")
             token = link["token"]
             old_links = [f"/p/{token}", f"/p/{doc}/{token}"]
             for path in old_links:
-                self.assertEqual(guest.get(path + "?sheet=7").location, f"/d/{doc}/7")
-            api = "/api/public" + link["path"]
+                self.assertEqual(guest.get(path + "?sheet=1").location, f"/{doc}")
+                self.assertEqual(guest.get(path + "?sheet=7").location, f"/{doc}/7")
+            api = "/api/public/d" + link["path"]
             layout = owner.post(f"/api/docs/{doc}/activate").json["document"]["layout"]
             for client in (guest, account):
                 data = client.get(api).json
