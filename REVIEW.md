@@ -1,5 +1,13 @@
 # Review — журнал выкладок MIndMapTable
 
+## 2026-12-16 — передача редактирования и сохранение угла линии
+
+- Опубликован `dffc4f7016eca5552dd2433f763d9628ad938713` из [PR 35](https://github.com/skitoand/mmtables/pull/35). В [GitHub Actions](https://github.com/skitoand/mmtables/actions/runs/49858475558) успешно завершены verify и deploy.
+- Резервная копия `/opt/apps/backups/mmtable-PROD-BACKUP-20261216-172356-before-deploy.tar.gz` подтверждена журналом Actions.
+- При перемещении концов линии сохраняется новый угол. Редактор может запросить передачу, текущий редактор может сохранить правки и передать управление или отказать. Владелец может забрать редактирование после подтверждения. В SQLite добавлены таблица edit_requests и триггер очистки запросов.
+- Локально прошли 56 тестов Python, проверки JavaScript и три теста WebKit для линий, передачи между пользователями и блокировок во встроенных документах.
+- На проде SHA-256 публичных index.html, app.js и styles.css совпали с коммитом. GET /api/me и OPTIONS для маршрута edit-transfer вернули HTTP 200. Пользовательские документы для проверки не редактировались.
+
 ## 2026-12-16 — короткие ссылки и панель просмотра
 
 - Опубликован `8fc6bbcc27b6f0b392061f45ddf7a3c8112b1bc4` из [PR 33](https://github.com/skitoand/mmtables/pull/33). [GitHub Actions](https://github.com/skitoand/mmtables/actions/runs/49817733118).
