@@ -4876,6 +4876,7 @@ function setDocumentOpenMode(mode, { owned = false, holder = null, warn = false 
     || editLockOwned !== nextOwned
     || (editLockHolder && editLockHolder.sessionId) !== (nextHolder && nextHolder.sessionId)
   );
+  if (!nextOwned && transferDialog?.dataset.kind === "incoming") closeTransferDialog();
   documentOpenMode = nextMode;
   editLockOwned = nextOwned;
   editLockHolder = nextHolder;
@@ -4933,7 +4934,133 @@ function renderEditLockBadge() {
   hideEditLockBadge();
 }
 
+let transferDialog = null;
+let waitingForEdit = null;
+let transferBusy = false;
+let presenceRevision = 0;
+
+function closeTransferDialog() {
+  transferDialog?.remove();
+  transferDialog = null;
+}
+
+function showTransferDialog(kind, title, message, actions) {
+  closeTransferDialog();
+  const dialog = document.createElement("dialog");
+  transferDialog = dialog;
+  dialog.className = "edit-transfer";
+  dialog.dataset.kind = kind;
+  dialog.setAttribute("aria-labelledby", "editTransferTitle");
+  const heading = document.createElement("h2");
+  heading.id = "editTransferTitle";
+  heading.textContent = title;
+  const detail = document.createElement("p");
+  detail.textContent = message;
+  dialog.append(heading, detail);
+  for (const [label, action, style] of actions) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = style || "";
+    button.textContent = label;
+    button.onclick = action || closeTransferDialog;
+    dialog.append(button);
+  }
+  dialog.oncancel = event => {
+    event.preventDefault();
+    if (!transferBusy) closeTransferDialog();
+  };
+  document.body.append(dialog);
+  if (kind === "waiting" || kind === "incoming") dialog.show();
+  else dialog.showModal();
+}
+
+function offerEditTransfer(holder, canForce) {
+  const who = holder.name || holder.email;
+  const target = {holderId: holder.sessionId, holderEmail: holder.email};
+  const actions = [["Отправить запрос", () => sendEditTransfer("request", target), "primary"]];
+  if (canForce) actions.push(forceTransferButton(who, target));
+  actions.push(["Отмена"]);
+  showTransferDialog("offer", "Документ занят", `Сейчас документ редактирует ${who}.`, actions);
+}
+
+function forceTransferButton(who, target) {
+  return ["Забрать редактирование", () => {
+    showTransferDialog("confirm", "Забрать редактирование?",
+      `${who} перейдёт в режим просмотра. Последние изменения могли ещё не сохраниться на сервере.`,
+      [["Отмена", waitingForEdit ? showWaitingForEdit : closeTransferDialog],
+       ["Забрать редактирование", () => sendEditTransfer("force", target), "danger"]]);
+  }];
+}
+
+function showWaitingForEdit() {
+  const {id, target, canForce, who} = waitingForEdit;
+  const actions = [["Отменить запрос", () => sendEditTransfer("cancel", {requestId: id})]];
+  if (canForce) actions.push(forceTransferButton(who, target));
+  showTransferDialog("waiting", "Запрос отправлен", `Ждём ответа от редактора (${who}). Запрос действует две минуты.`, actions);
+}
+
+function showIncomingEditRequest(incoming) {
+  if (transferDialog?.dataset.requestId === incoming.id) return;
+  const answer = action => sendEditTransfer(action, {requestId: incoming.id});
+  showTransferDialog("incoming", "Запрос на редактирование",
+    `${incoming.name} просит передать редактирование. При передаче мы сохраним ваши изменения и переключим вас в режим просмотра.`,
+    [["Сохранить и передать", () => answer("approve"), "primary"], ["Отклонить", () => answer("decline")]]);
+  transferDialog.dataset.requestId = incoming.id;
+}
+
+async function sendEditTransfer(action, params) {
+  if (transferBusy) return;
+  const docId = currentDocumentId;
+  const dialog = transferDialog;
+  transferBusy = true;
+  presenceRevision++;
+  dialog.querySelectorAll("button").forEach(button => { button.disabled = true; });
+  try {
+    if (action === "approve") {
+      if (!canEditCurrentDocument()) throw Error("locked");
+      // Keep the canvas inert while the last save and handoff are in flight.
+      dialog.close();
+      dialog.showModal();
+      await persistCurrentDocument();
+      if (currentDocumentId !== docId || !canEditCurrentDocument() || documentDirtyKeys.has(documentSaveKey())) {
+        throw Error("unsaved");
+      }
+    }
+    const result = await fetchJson(`/api/docs/${encodeURIComponent(docId)}/edit-transfer`, {
+      method: "POST", headers: {"Content-Type": "application/json"}, silent: true,
+      body: JSON.stringify({action, sessionId: ensurePresenceSessionId(), ...params})
+    });
+    if (docId !== currentDocumentId) return;
+    closeTransferDialog();
+    if (action === "request") {
+      waitingForEdit = {id: result.requestId, target: params, canForce: result.canForce, who: result.holderName};
+      showWaitingForEdit();
+    } else if (action === "force") {
+      waitingForEdit = null;
+      await requestDocumentEditMode();
+    } else if (action === "approve") {
+      setDocumentOpenMode("view");
+      flashDocumentModeBadge({text: "Редактирование передано. Вы в режиме просмотра.", durationMs: 5000});
+    } else if (action === "cancel") {
+      waitingForEdit = null;
+      await beatDocumentPresence();
+    }
+  } catch (error) {
+    if (currentDocumentId !== docId) return;
+    closeTransferDialog();
+    const text = error.status === 409 ? "Запрос устарел или редактор сменился." :
+      action === "approve" ? "Не удалось подтвердить сохранение и передачу редактирования." :
+      "Не удалось выполнить действие. Проверьте доступ и соединение.";
+    showHint(text, "error", 5000);
+  } finally {
+    transferBusy = false;
+  }
+}
+
 async function stopDocumentPresence() {
+  presenceRevision++;
+  closeTransferDialog();
+  waitingForEdit = null;
   if (presenceTimer) {
     clearInterval(presenceTimer);
     presenceTimer = null;
@@ -4957,25 +5084,42 @@ async function stopDocumentPresence() {
   }
 }
 
-async function beatDocumentPresence() {
+async function beatDocumentPresence(heartbeat = false) {
+  const revision = ++presenceRevision;
   if (!currentUser || !currentDocumentId || guestPublicView) {
     setDocumentOpenMode("view", { owned: false, holder: null });
     return;
   }
   const sid = ensurePresenceSessionId(), docId = currentDocumentId, account = documentSaveAccount();
   const requested = documentOpenMode === "edit" ? "edit" : "view";
-  const stillCurrent = () => currentDocumentId === docId && documentSaveAccount() === account &&
+  const stillCurrent = () => revision === presenceRevision && currentDocumentId === docId && documentSaveAccount() === account &&
     presenceSessionId === sid && documentOpenMode === requested && !guestPublicView;
   try {
     const data = await queuePresenceRequest(() => stillCurrent() ?
       fetchJson(`/api/docs/${encodeURIComponent(docId)}/presence`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId: sid, mode: requested }),
+        body: JSON.stringify({ sessionId: sid, mode: waitingForEdit ? "wait" : requested, requestId: waitingForEdit?.id, heartbeat }),
         silent: true
       }) : null);
     // Ignore a response from a document/mode/account we have already left.
     if (!data || !stillCurrent()) return null;
+    if (waitingForEdit) {
+      if (data.waiting) return;
+      waitingForEdit = null;
+      closeTransferDialog();
+      if (data.lockAcquired) {
+        if (await requestDocumentEditMode()) flashDocumentModeBadge({text: "Запрос принят. Вы можете редактировать документ.", durationMs: 5000});
+        return;
+      }
+      flashDocumentModeBadge({text: "Запрос отклонён или больше не действует.", durationMs: 5000});
+    }
+    const lost = editLockOwned && requested === "edit" && !data.lockAcquired;
+    if (lost) {
+      stashCurrentDocumentDraft();
+      clearTimeout(pendingPersistTimer);
+      pendingPersistTimer = null;
+    }
     const acquired = !!data.lockAcquired && data.mode === "edit";
     const holder = data.editLock || null;
     setDocumentOpenMode(acquired ? "edit" : "view", {
@@ -4983,8 +5127,23 @@ async function beatDocumentPresence() {
       holder: acquired ? null : holder,
       warn: requested === "edit" && !acquired
     });
+    if (lost) {
+      closeTransferDialog();
+      flashDocumentModeBadge({text: holder ? `Теперь документ редактирует ${holder.name}. Вы в режиме просмотра.` : "Редактирование завершено. Вы в режиме просмотра.", durationMs: 7500});
+      if (documentDirtyKeys.has(documentSaveKey())) showDocumentSaveNotice("locked");
+    } else if (acquired && data.editRequest && !documentEditSyncPending) {
+      showIncomingEditRequest(data.editRequest);
+    } else if (transferDialog?.dataset.kind === "incoming") {
+      closeTransferDialog();
+    }
     return data;
-  } catch {
+  } catch (error) {
+    if (currentDocumentId === docId && revision === presenceRevision && [403, 404].includes(error.status)) {
+      closeTransferDialog();
+      waitingForEdit = null;
+      setDocumentOpenMode("view");
+      showHint("Доступ к документу изменился.", "error", 4500);
+    }
     // Keep the canvas and draft intact on a transient heartbeat failure.
     return null;
   }
@@ -5016,7 +5175,16 @@ async function startDocumentPresence(mode = null) {
     return;
   }
   await beatDocumentPresence();
-  presenceTimer = setInterval(() => { void beatDocumentPresence(); }, 12000);
+  if (presenceTimer) clearInterval(presenceTimer);
+  let ticks = 0;
+  let polling = false;
+  presenceTimer = setInterval(() => {
+    ticks++;
+    if (!polling && !transferBusy && !documentEditSyncPending && (waitingForEdit || ticks % (editLockOwned ? 2 : 6) === 0)) {
+      polling = true;
+      void beatDocumentPresence(true).finally(() => { polling = false; });
+    }
+  }, 2000);
 }
 
 async function requestDocumentEditMode() {
@@ -5025,9 +5193,16 @@ async function requestDocumentEditMode() {
     showHint("Нет прав на редактирование этого документа.", "error", 2800);
     return false;
   }
+  if (waitingForEdit) { showWaitingForEdit(); return false; }
+  const docId = currentDocumentId;
   documentOpenMode = "edit";
   editLockWarnedDocId = null;
-  await beatDocumentPresence();
+  const response = await beatDocumentPresence();
+  if (currentDocumentId !== docId) return false;
+  if (!response) {
+    if (!editLockOwned) documentOpenMode = "view";
+    return false;
+  }
   refreshObjectsToolbarForMode();
   // Badge text is set inside setDocumentOpenMode:
   // success → режим редактирования; lock busy → «Документ редактирует …»
@@ -5052,15 +5227,9 @@ async function requestDocumentEditMode() {
       syncWorkspaceAccessMode();
       refreshObjectsToolbarForMode();
     }
-    return true;
+    return docId === currentDocumentId && canEditCurrentDocument();
   }
-  if (editLockHolder) {
-    const who = editLockHolder.name || editLockHolder.email || "другой пользователь";
-    flashDocumentModeBadge({
-      text: `Документ редактирует ${who}`,
-      durationMs: 4500
-    });
-  }
+  if (editLockHolder) offerEditTransfer(editLockHolder, response.canForce);
   return false;
 }
 
@@ -19383,9 +19552,8 @@ function createShapeLine(opts = {}, doSave = true) {
   function getLineEndpoints() {
     const x1 = node.offsetLeft;
     const y1 = node.offsetTop;
-    const len = Math.max(1, node.offsetWidth);
-    const m = (node.style.transform || "").match(/rotate\(([-0-9.]+)deg\)/);
-    const a = ((m ? Number(m[1]) : 0) * Math.PI) / 180;
+    const len = Math.max(1, node.offsetWidth) * (node.dataset.flipX === "1" ? -1 : 1);
+    const a = Number(node.dataset.rotate || 0) * Math.PI / 180;
     return { x1, y1, x2: x1 + Math.cos(a) * len, y2: y1 + Math.sin(a) * len };
   }
 
@@ -19393,10 +19561,11 @@ function createShapeLine(opts = {}, doSave = true) {
     const dx = x2 - x1;
     const dy = y2 - y1;
     const len = Math.max(lengthFloor, Math.sqrt(dx * dx + dy * dy));
-    const angle = Math.atan2(dy, dx) * 180 / Math.PI;
+    const angle = (node.dataset.flipX === "1" ? Math.atan2(-dy, -dx) : Math.atan2(dy, dx)) * 180 / Math.PI;
     setNodePosition(node, x1, y1);
     node.style.width = `${len}px`;
-    node.style.transform = `rotate(${angle}deg)`;
+    node.dataset.rotate = String(angle);
+    applyTransformState(node);
   }
 
   function bindEndpointDrag(handle, side) {

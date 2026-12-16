@@ -524,6 +524,20 @@ def _init_db():
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_document_edit_locks_seen ON document_edit_locks(last_seen)"
     )
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS edit_requests (
+          id TEXT PRIMARY KEY, document_id TEXT NOT NULL,
+          session_id TEXT NOT NULL, user_email TEXT NOT NULL, display_name TEXT NOT NULL,
+          created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(document_id, user_email, session_id)
+        )
+    """)
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS clear_edit_requests AFTER DELETE ON document_edit_locks
+        BEGIN
+          DELETE FROM edit_requests WHERE document_id = OLD.document_id;
+        END
+    """)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS sfera_user_identity_links (
@@ -1037,7 +1051,7 @@ def _acquire_edit_lock(conn, doc_id, email, display_name, session_id):
     Returns (acquired: bool, lock_row).
     """
     lock = _get_edit_lock(conn, doc_id)
-    if lock and lock["session_id"] != session_id:
+    if lock and (lock["session_id"] != session_id or lock["user_email"] != email):
         return False, lock
     conn.execute(
         """
@@ -1051,7 +1065,6 @@ def _acquire_edit_lock(conn, doc_id, email, display_name, session_id):
         """,
         (doc_id, session_id, email, display_name),
     )
-    conn.commit()
     return True, _get_edit_lock(conn, doc_id)
 
 
@@ -1061,9 +1074,9 @@ def _release_edit_lock(conn, doc_id, session_id):
     cur = conn.execute(
         """
         DELETE FROM document_edit_locks
-        WHERE document_id = ? AND session_id = ?
+        WHERE document_id = ? AND session_id = ? AND user_email = ?
         """,
-        (doc_id, session_id),
+        (doc_id, session_id, _current_email()),
     )
     return cur.rowcount > 0
 
@@ -1073,7 +1086,7 @@ def _require_edit_lock(conn, doc_id, session_id):
     if not session_id:
         return False, _get_edit_lock(conn, doc_id)
     lock = _get_edit_lock(conn, doc_id)
-    if not lock or lock["session_id"] != session_id:
+    if not lock or lock["session_id"] != session_id or lock["user_email"] != _current_email():
         return False, lock
     conn.execute(
         """
@@ -1083,7 +1096,6 @@ def _require_edit_lock(conn, doc_id, session_id):
         """,
         (doc_id, session_id),
     )
-    conn.commit()
     return True, _get_edit_lock(conn, doc_id)
 
 
@@ -2603,6 +2615,75 @@ def save_layout():
     return jsonify({"ok": True, "updatedAt": fresh["updated_at"] if fresh else None})
 
 
+def _pending_edit_request(conn, doc_id):
+    conn.execute("DELETE FROM edit_requests WHERE document_id = ? AND created_at < datetime('now', '-2 minutes')", (doc_id,))
+    return conn.execute("SELECT * FROM edit_requests WHERE document_id = ? ORDER BY rowid LIMIT 1", (doc_id,)).fetchone()
+
+
+@app.post("/api/docs/<doc_id>/edit-transfer")
+@require_login
+def edit_transfer(doc_id):
+    email = _current_email()
+    data = request.get_json(silent=True) or {}
+    sid = str(data.get("sessionId") or "").strip()
+    action = data.get("action")
+    if not sid or action not in ("request", "force", "approve", "decline", "cancel"):
+        return jsonify(error="invalid_action"), 400
+    conn = _db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        doc = _get_doc_for_user(conn, email, doc_id)
+        if not doc or not _is_role_at_least(doc["role"], ROLE_EDITOR):
+            return jsonify(error="forbidden"), 403
+        if action == "force" and _normalize_email(doc["owner_email"]) != email:
+            return jsonify(error="owner_required"), 403
+        key = doc["id"]
+        lock = _get_edit_lock(conn, key)
+        pending = _pending_edit_request(conn, key)
+        mine = lock and (lock["user_email"], lock["session_id"]) == (email, sid)
+        name = session.get("name") or session.get("display_name") or email
+        if action == "cancel":
+            conn.execute("DELETE FROM edit_requests WHERE document_id=? AND user_email=? AND session_id=? AND id=?",
+                         (key, email, sid, data.get("requestId")))
+            conn.commit()
+            return jsonify(ok=True)
+        if action in ("request", "force"):
+            if not lock or mine or lock["session_id"] != data.get("holderId") or lock["user_email"] != data.get("holderEmail"):
+                return jsonify(error="holder_changed"), 409
+            if action == "request":
+                request_id = secrets.token_hex(16)
+                conn.execute("""INSERT INTO edit_requests(id, document_id, session_id, user_email, display_name)
+                                VALUES(?,?,?,?,?) ON CONFLICT(document_id,user_email,session_id)
+                                DO UPDATE SET id=excluded.id, created_at=CURRENT_TIMESTAMP""",
+                             (request_id, key, sid, email, name))
+                conn.commit()
+                return jsonify(requestId=request_id, canForce=_normalize_email(doc["owner_email"]) == email,
+                               holderName=lock["display_name"] or lock["user_email"])
+        else:
+            if not mine:
+                return jsonify(error="holder_required"), 403
+            if not pending or pending["id"] != data.get("requestId"):
+                return jsonify(error="request_expired"), 409
+            email, sid, name = pending["user_email"], pending["session_id"], pending["display_name"]
+            target = _get_doc_for_user(conn, email, key)
+            if action == "decline" or not target or not _is_role_at_least(target["role"], ROLE_EDITOR):
+                conn.execute("DELETE FROM edit_requests WHERE id=?", (pending["id"],))
+                conn.commit()
+                if action != "decline":
+                    return jsonify(error="access_changed"), 409
+                return jsonify(ok=True)
+        # Replace the lock and its presence together. Deletion invalidates all other requests.
+        conn.execute("DELETE FROM document_edit_locks WHERE document_id=?", (key,))
+        conn.execute("DELETE FROM document_presence WHERE document_id=?", (key,))
+        _acquire_edit_lock(conn, key, email, name, sid)
+        conn.execute("INSERT INTO document_presence(document_id,user_email,display_name,session_id) VALUES(?,?,?,?)",
+                     (key, email, name, sid))
+        conn.commit()
+        return jsonify(ok=True)
+    finally:
+        conn.close()
+
+
 @app.route("/api/docs/<doc_id>/presence", methods=["GET", "POST", "DELETE"])
 @require_login
 def doc_presence(doc_id):
@@ -2619,15 +2700,16 @@ def doc_presence(doc_id):
     payload = request.get_json(force=True, silent=True) or {}
     session_id = str(payload.get("sessionId") or request.args.get("sessionId") or "").strip()
     mode = str(payload.get("mode") or request.args.get("mode") or "view").strip().lower()
-    if mode not in ("edit", "view"):
+    if mode not in ("edit", "view", "wait"):
         mode = "view"
 
     if request.method == "DELETE":
         if session_id:
             conn.execute(
-                "DELETE FROM document_presence WHERE document_id = ? AND session_id = ?",
-                (doc_key, session_id),
+                "DELETE FROM document_presence WHERE document_id = ? AND session_id = ? AND user_email = ?",
+                (doc_key, session_id, email),
             )
+            conn.execute("DELETE FROM edit_requests WHERE document_id=? AND session_id=? AND user_email=?", (doc_key, session_id, email))
             _release_edit_lock(conn, doc_key, session_id)
             conn.commit()
         editors = _list_presence(conn, doc_key)
@@ -2647,40 +2729,30 @@ def doc_presence(doc_id):
         lock_acquired = False
         effective_mode = "view"
 
-        if mode == "edit" and can_edit_role:
-            lock_acquired, lock_row = _acquire_edit_lock(
-                conn, doc_key, email, display_name, session_id
-            )
-            if lock_acquired:
-                effective_mode = "edit"
-                conn.execute(
-                    """
-                    INSERT INTO document_presence(document_id, user_email, display_name, session_id, last_seen)
-                    VALUES(?, ?, ?, ?, CURRENT_TIMESTAMP)
-                    ON CONFLICT(document_id, session_id) DO UPDATE SET
-                      user_email = excluded.user_email,
-                      display_name = excluded.display_name,
-                      last_seen = CURRENT_TIMESTAMP
-                    """,
-                    (doc_key, email, display_name, session_id),
-                )
-                conn.commit()
-            else:
-                # Someone else holds the lock — stay view, drop our stale presence.
-                conn.execute(
-                    "DELETE FROM document_presence WHERE document_id = ? AND session_id = ?",
-                    (doc_key, session_id),
-                )
-                conn.commit()
-        else:
-            # View mode (or no edit role): release our lock if we held it.
+        lock_row = _get_edit_lock(conn, doc_key)
+        mine = lock_row and (lock_row["user_email"], lock_row["session_id"]) == (email, session_id)
+        pending = _pending_edit_request(conn, doc_key) if can_edit_role else None
+        waiting = False
+        if mode == "wait" and can_edit_role:
+            waiting = bool(conn.execute(
+                "SELECT 1 FROM edit_requests WHERE document_id=? AND user_email=? AND session_id=? AND id=?",
+                (doc_key, email, session_id, payload.get("requestId"))).fetchone())
+        # Periodic updates must never reclaim a transferred lock or release a new grant.
+        heartbeat = payload.get("heartbeat") is True
+        if can_edit_role and ((mode == "edit" and not heartbeat) or (mode in ("wait", "edit") and mine)):
+            lock_acquired, lock_row = _acquire_edit_lock(conn, doc_key, email, display_name, session_id)
+        if lock_acquired:
+            effective_mode = "edit"
+            conn.execute("""
+                INSERT INTO document_presence(document_id,user_email,display_name,session_id)
+                VALUES(?,?,?,?) ON CONFLICT(document_id,session_id) DO UPDATE SET
+                user_email=excluded.user_email,display_name=excluded.display_name,last_seen=CURRENT_TIMESTAMP
+            """, (doc_key, email, display_name, session_id))
+        elif (mode == "view" and not heartbeat) or not can_edit_role:
             _release_edit_lock(conn, doc_key, session_id)
-            conn.execute(
-                "DELETE FROM document_presence WHERE document_id = ? AND session_id = ?",
-                (doc_key, session_id),
-            )
-            conn.commit()
-            lock_row = _get_edit_lock(conn, doc_key)
+            conn.execute("DELETE FROM document_presence WHERE document_id=? AND session_id=? AND user_email=?",
+                         (doc_key, session_id, email))
+        conn.commit()
 
         editors = _list_presence(conn, doc_key, exclude_session_id=session_id)
         if lock_acquired:
@@ -2693,6 +2765,9 @@ def doc_presence(doc_id):
                 "ok": True,
                 "editors": editors,
                 "selfRegistered": lock_acquired,
+                "canForce": _normalize_email(row["owner_email"]) == email,
+                "waiting": waiting,
+                "editRequest": {"id": pending["id"], "name": pending["display_name"]} if lock_acquired and pending else None,
                 "mode": effective_mode,
                 "lockAcquired": lock_acquired,
                 "editLock": edit_lock,

@@ -80,6 +80,50 @@ class SafeCollabSaveTests(unittest.TestCase):
         self.assertEqual(body.get("mode"), "edit")
         return body
 
+    def test_transfer_permissions_and_stale_requests(self):
+        doc = self.client.post("/api/docs", json={"name": "Transfer", "layout": self._blank_layout()}).get_json()["document"]
+        key = doc["id"]
+        url = f"/api/docs/{key}"
+        editor = self.srv.app.test_client()
+        email = "transfer-b@example.com"
+        with editor.session_transaction() as sess:
+            sess["email"] = email
+            sess["name"] = "Сергей"
+
+        def grant(role):
+            reply = self.client.post(url + "/access", json={"email": email, "role": role})
+            self.assertEqual(reply.status_code, 200)
+
+        def transfer(client, sid, action, **kwargs):
+            return client.post(url + "/edit-transfer", json=dict(sessionId=sid, action=action, **kwargs))
+
+        self._acquire_edit(key, "owner")
+        target = dict(holderId="owner", holderEmail=self.email)
+        grant("reader")
+        self.assertEqual(transfer(editor, "b", "request", **target).status_code, 403)
+        grant("editor")
+        self.assertEqual(transfer(editor, "b", "force", **target).status_code, 403)
+        # Knowing the holder's tab ID cannot grant editing, release the lock, or save.
+        self.assertFalse(editor.post(url + "/presence", json={"sessionId":"owner","mode":"edit"}).get_json()["lockAcquired"])
+        self.assertTrue(editor.delete(url + "/presence", json={"sessionId":"owner"}).get_json()["editLock"])
+        save = dict(documentId=key, sessionId="owner", baseUpdatedAt=doc["updatedAt"], layout=self._blank_layout())
+        self.assertEqual(editor.post("/api/layout", json=save).status_code, 403)
+        rid = transfer(editor, "b", "request", **target).get_json()["requestId"]
+        self.assertEqual(transfer(editor, "owner", "approve", requestId=rid).status_code, 403)
+        grant("reader")
+        self.assertEqual(transfer(self.client, "owner", "approve", requestId=rid).status_code, 409)
+        grant("editor")
+        rid = transfer(editor, "b", "request", **target).get_json()["requestId"]
+        self.assertEqual(transfer(editor, "b", "cancel", requestId=rid).status_code, 200)
+        self.assertEqual(transfer(self.client, "owner", "approve", requestId=rid).status_code, 409)
+        rid = transfer(editor, "b", "request", **target).get_json()["requestId"]
+        self.assertEqual(transfer(self.client, "owner", "approve", requestId=rid).status_code, 200)
+        self.assertEqual(self.client.post("/api/layout", json=save).status_code, 403)
+        self.assertEqual(transfer(self.client, "owner", "force", **target).status_code, 409)
+        self.assertEqual(transfer(self.client, "owner", "force", holderId="b", holderEmail=email).status_code, 200)
+        save["sessionId"] = "b"
+        self.assertEqual(editor.post("/api/layout", json=save).status_code, 403)
+
     def test_atomic_conflict_blocks_stale_save(self):
         create = self.client.post("/api/docs", json={"name": "Collab Doc", "layout": self._blank_layout()})
         self.assertEqual(create.status_code, 200, create.get_data(as_text=True))
