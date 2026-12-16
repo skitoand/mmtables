@@ -1495,9 +1495,12 @@ body.dark .bp-automation-tool-add{background:#0f172a;border-color:#334155;color:
 .shape.shape-freedraw .freedraw-path-svg{display:block;width:100%;height:100%;overflow:visible}
 .shape.shape-freedraw .freedraw-path{pointer-events:none}
 .shape.shape-freedraw .freedraw-hit-path{pointer-events:stroke;cursor:move}
-#desktop.frame-tool-active,#desktop.frame-tool-active .desktop-surface,
-#desktop.shape-place-tool-active,#desktop.shape-place-tool-active .desktop-surface{cursor:crosshair}
-#desktop.text-tool-active,#desktop.text-tool-active .desktop-surface{cursor:text}
+/* Keep hit testing on the canvas, including over iframe content and resize handles. */
+#desktop:is(.frame-tool-active,.shape-place-tool-active,.draw-tool-active){cursor:crosshair}
+#desktop.text-tool-active{cursor:text}
+#desktop:is(.frame-tool-active,.shape-place-tool-active,.text-tool-active,.draw-tool-active,.laser-tool-active)::before{
+  content:"";position:absolute;inset:0;z-index:1;cursor:inherit;touch-action:none
+}
 .shape.shape-text-tool{
   background:transparent!important;
   background-image:none!important;

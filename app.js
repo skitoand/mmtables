@@ -4412,7 +4412,10 @@ function syncWorkspaceAccessMode() {
   const readonly = isWorkspaceReadOnly();
   document.body.classList.toggle("workspace-readonly", readonly);
   document.body.classList.toggle("workspace-guest-public", guestPublicView);
-  if (readonly) clearSelection();
+  if (readonly) {
+    exitPlacementMode();
+    clearSelection();
+  }
   updateWorkspaceAccessBanner();
   syncGuestPublicUi();
   updateCurrentDocumentCapabilities();
@@ -9748,7 +9751,22 @@ function closeObjectsToolbarSubmenus() {
   objectsToolbar.querySelectorAll(".context-menu-group.open").forEach((node) => node.classList.remove("open"));
 }
 
+function cancelPlacementDrag() {
+  const draft = frameDrawSelection || shapePlaceDraw;
+  if (!draft) return;
+  if (desktop.hasPointerCapture(draft.pointerId)) desktop.releasePointerCapture(draft.pointerId);
+  frameDrawSelection = shapePlaceDraw = null;
+  hideFrameDrawPreview();
+  hideShapePlacePreview();
+}
+
+function exitPlacementMode() {
+  if (frameToolActive) setFrameToolActive(false);
+  if (shapePlaceTool) setShapePlaceToolActive(null);
+}
+
 function setFrameToolActive(active) {
+  cancelPlacementDrag();
   if (active && window.DrawTools?.deactivateAll) window.DrawTools.deactivateAll();
   if (active) setShapePlaceToolActive(null);
   frameToolActive = !!active;
@@ -9765,6 +9783,7 @@ function isShapePlaceToolActive() {
 }
 
 function setShapePlaceToolActive(tool) {
+  cancelPlacementDrag();
   const next = tool && typeof tool === "object"
     ? (tool.kind === "line"
       ? { kind: "line" }
@@ -10085,7 +10104,6 @@ function finishShapePlaceDraw() {
   };
   shapePlaceDraw = null;
   hideShapePlacePreview();
-  setShapePlaceToolActive(null);
 
   if (tool.kind === "line") {
     const dist = Math.hypot(x2 - x1, y2 - y1);
@@ -10102,8 +10120,7 @@ function finishShapePlaceDraw() {
       lineOpts.x2 = x1 + 180;
       lineOpts.y2 = y1;
     }
-    const node = createShapeLine(lineOpts);
-    if (node) selectShape(node);
+    commitPlacedShape(createShapeLine(lineOpts, false));
     return;
   }
 
@@ -10128,8 +10145,14 @@ function finishShapePlaceDraw() {
     rectOpts.width = `${Math.max(SHAPE_PLACE_MIN_SIZE, width)}px`;
     rectOpts.height = `${Math.max(SHAPE_PLACE_MIN_SIZE, height)}px`;
   }
-  const node = createShapeRectangle(rectOpts);
-  if (node) selectShape(node);
+  commitPlacedShape(createShapeRectangle(rectOpts, false));
+}
+
+function commitPlacedShape(node) {
+  if (!node) return;
+  updateShapeFrameMembershipAfterMove(node);
+  if (selectedShape !== node) selectShape(node);
+  saveLayout();
 }
 
 function ensureFrameDrawPreviewEl() {
@@ -10142,8 +10165,7 @@ function ensureFrameDrawPreviewEl() {
 }
 
 function hideFrameDrawPreview() {
-  const el = ensureFrameDrawPreviewEl();
-  el.classList.add("hidden");
+  desktop.querySelector(".frame-draw-preview")?.classList.add("hidden");
 }
 
 function updateFrameDrawPreview() {
@@ -10186,24 +10208,15 @@ function finishFrameDraw() {
   };
   frameDrawSelection = null;
   hideFrameDrawPreview();
-  setFrameToolActive(false);
   const width = bounds.right - bounds.left;
   const height = bounds.bottom - bounds.top;
-  if (width < 8 && height < 8) {
-    createShapeFrame({
-      left: formatPositionPx(bounds.left - 160),
-      top: formatPositionPx(bounds.top - 120),
-      width: "320px",
-      height: "240px"
-    });
-    return;
-  }
-  createShapeFrame({
-    left: formatPositionPx(bounds.left),
-    top: formatPositionPx(bounds.top),
-    width: `${Math.max(FRAME_MIN_SIZE, width)}px`,
-    height: `${Math.max(FRAME_MIN_SIZE, height)}px`
-  });
+  const click = width < 8 && height < 8;
+  commitPlacedShape(createShapeFrame({
+    left: formatPositionPx(bounds.left - (click ? 160 : 0)),
+    top: formatPositionPx(bounds.top - (click ? 120 : 0)),
+    width: click ? "320px" : `${Math.max(FRAME_MIN_SIZE, width)}px`,
+    height: click ? "240px" : `${Math.max(FRAME_MIN_SIZE, height)}px`
+  }, false));
 }
 
 function wrapSelectionInFrame() {
@@ -10983,7 +10996,10 @@ function createContextSubmenuButton(child, options = {}) {
     childBtn.setAttribute("aria-label", child.label);
   }
   childBtn.addEventListener("click", () => {
-    if (!child.disabled && typeof child.action === "function") child.action();
+    if (!child.disabled && typeof child.action === "function") {
+      if (!child.shapeVariant) exitPlacementMode();
+      child.action();
+    }
     hideContextMenu();
     hideObjectsToolbarTooltip();
   });
@@ -11406,7 +11422,10 @@ function populateObjectsToolbar() {
     bindObjectsToolbarTooltip(btn, item.label);
     if (item.icon) btn.appendChild(createWhiteboardIcon(item.icon));
     btn.addEventListener("click", () => {
-      if (!itemDisabled && typeof item.action === "function") item.action();
+      if (!itemDisabled && typeof item.action === "function") {
+        if (!item.placeTool && !item.tool) exitPlacementMode();
+        item.action();
+      }
       syncObjectsToolbarToolState();
     });
     objectsToolbar.appendChild(btn);
@@ -11433,7 +11452,7 @@ function populateObjectsToolbar() {
   editBtn.appendChild(createWhiteboardIcon("mode-edit.svg"));
   editBtn.disabled = !canRequestDocumentEdit();
   editBtn.addEventListener("click", () => {
-    if (editLockOwned && documentOpenMode === "edit") return;
+    if (editLockOwned && documentOpenMode === "edit") { exitPlacementMode(); return; }
     void requestDocumentEditMode();
   });
 
@@ -24274,9 +24293,9 @@ safeOn(shareEmailInput, "keydown", (e) => {
 
 desktop.addEventListener("pointerdown", (e) => {
   if (e.button !== 0 || isWorkspaceReadOnly() || (!shapePlaceTool && !frameToolActive)) return;
-  if (e.target.closest("#formatPanel, .format-panel, .objects-toolbar, .desktop-toolbar")) return;
   e.preventDefault();
   e.stopImmediatePropagation();
+  if (shapePlaceDraw || frameDrawSelection) return;
   if (shapePlaceTool) startShapePlaceDraw(e);
   else startFrameDraw(e);
 }, true);
@@ -24286,12 +24305,6 @@ desktop.addEventListener("pointerdown", (e) => {
   if (window.DrawTools?.isDrawToolEngaged?.()) return;
   if (isDesktopBackgroundPointerTarget(e.target) && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
     clearSelection();
-  }
-  if (shapePlaceTool && canStartMarqueeSelectionFromTarget(e.target)) {
-    if (startShapePlaceDraw(e)) return;
-  }
-  if (frameToolActive && canStartMarqueeSelectionFromTarget(e.target)) {
-    if (startFrameDraw(e)) return;
   }
   if (!canStartMarqueeSelectionFromTarget(e.target, e.shiftKey)) return;
   startMarqueeSelection(e, e.shiftKey);
@@ -24317,6 +24330,9 @@ document.addEventListener("pointerdown", (e) => {
   updateLastDesktopPointer(e.clientX, e.clientY);
   maybeCollapseAttachedNotesFromPointer(e);
 }, true);
+desktop.addEventListener("lostpointercapture", (e) => {
+  if (e.pointerId === (shapePlaceDraw || frameDrawSelection)?.pointerId) cancelPlacementDrag();
+});
 document.addEventListener("pointerup", finalizePendingGroupMemberSelect);
 document.addEventListener("pointercancel", finalizePendingGroupMemberSelect);
 document.addEventListener("keydown", (e) => {
@@ -25164,6 +25180,7 @@ document.addEventListener("selectionchange", () => {
 document.addEventListener("pointerdown", (e) => {
   if (e.button !== 0) return;
   if (window.DrawTools?.isDrawToolEngaged?.()) return;
+  if ((frameToolActive || shapePlaceTool) && desktop.contains(e.target)) return;
   if (!isActiveFormulaEditing() && e.shiftKey && canStartMarqueeSelectionFromTarget(e.target, true)) {
     startMarqueeSelection(e, true);
     e.preventDefault();
@@ -25233,12 +25250,8 @@ document.addEventListener("keydown", (e) => {
     showHint(frameToolActive ? "Инструмент «Фрейм»: нарисуйте область на столе" : "Инструмент «Фрейм» выключен", "warning", 1800);
     return;
   }
-  if (!typing && key === "escape" && frameToolActive) {
-    setFrameToolActive(false);
-    return;
-  }
-  if (!typing && key === "escape" && shapePlaceTool) {
-    setShapePlaceToolActive(null);
+  if (!typing && key === "escape" && (frameToolActive || shapePlaceTool)) {
+    exitPlacementMode();
     return;
   }
   if (!typing && key === "escape" && window.DrawTools?.isDrawToolEngaged?.()) {
