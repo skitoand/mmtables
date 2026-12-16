@@ -10150,6 +10150,7 @@ function finishShapePlaceDraw() {
 
 function commitPlacedShape(node) {
   if (!node) return;
+  exitPlacementMode();
   updateShapeFrameMembershipAfterMove(node);
   if (selectedShape !== node) selectShape(node);
   saveLayout();
