@@ -14179,7 +14179,7 @@ function normalizeConnectorRoutePoints(points) {
 function buildDefaultConnectorRoutePoints(p1, p2, routeStyle) {
   const style = normalizeConnectorRouteStyle(routeStyle);
   if (!isOrthogonalRouteStyle(style)) return [];
-  if (Math.abs(p1.x - p2.x) < 0.5 || Math.abs(p1.y - p2.y) < 0.5) return [];
+  if (p1.x === p2.x || p1.y === p2.y) return [];
   if (style === "orthogonal-vertical") {
     // Vertical exits/entries: keep first/last segments vertical.
     const midY = (p1.y + p2.y) / 2;
@@ -14198,7 +14198,7 @@ function alignOrthogonalEndpoint(points, anchor) {
   const normal = connectorAnchorTravelDir(anchor, end, next, "out");
   const dx = next.x - end.x;
   const dy = next.y - end.y;
-  if (Math.abs(dx * normal.y - dy * normal.x) < 0.5 && dx * normal.x + dy * normal.y > 0) return points;
+  if (dx * normal.y === dy * normal.x && dx * normal.x + dy * normal.y > 0) return points;
   const pull = Math.max(12, Math.min(40, Math.hypot(dx, dy) * 0.25));
   const stub = { x: end.x + normal.x * pull, y: end.y + normal.y * pull };
   let approach;
@@ -14210,7 +14210,7 @@ function alignOrthogonalEndpoint(points, anchor) {
     approach = [stub, { x: laneX, y: stub.y }, { x: laneX, y: next.y }];
   }
   return [end, ...approach, ...points.slice(1)].filter((point, index, all) => (
-    !index || !pointsEqual(point, all[index - 1])
+    !index || point.x !== all[index - 1].x || point.y !== all[index - 1].y
   ));
 }
 
@@ -14238,12 +14238,10 @@ function getConnectorPathState(conn) {
   if (!isOrthogonalRouteStyle(routeStyle)) {
     return { routeStyle, orthogonal: false, curved: false, points: [p1, p2], p1, p2, p1Raw, p2Raw };
   }
-  const internal = normalizeConnectorRoutePoints(conn.routePoints).map(cloneConnectorPoint);
+  let internal = normalizeConnectorRoutePoints(conn.routePoints);
   // Old mindmap links used a single L-bend that approached children vertically.
   if (conn.mindMap && internal.length === 1) internal.length = 0;
-  if (!internal.length) {
-    internal.push(...buildDefaultConnectorRoutePoints(p1, p2, routeStyle));
-  } else if (internal.length === 1) {
+  if (internal.length === 1) {
     if (routeStyle === "orthogonal-vertical") {
       internal[0].x = p1.x;
       internal[0].y = p2.y;
@@ -14251,7 +14249,7 @@ function getConnectorPathState(conn) {
       internal[0].x = p2.x;
       internal[0].y = p1.y;
     }
-  } else {
+  } else if (internal.length > 1) {
     const first = internal[0];
     const second = internal[1];
     if (Math.abs(first.x - second.x) < 0.5) first.y = p1.y;
@@ -14262,6 +14260,24 @@ function getConnectorPathState(conn) {
     else last.x = p2.x;
   }
   let points = [p1, ...normalizeConnectorRoutePoints(internal), p2];
+  // Saved bends can drift off-axis. Rebuild invalid geometry only for display.
+  if (points.length === 2 || points.some((point, i) => i > 0
+    && point.x !== points[i - 1].x && point.y !== points[i - 1].y)) {
+    const { fromAnchor, toAnchor } = renderPoints;
+    const start = connectorAnchorTravelDir(fromAnchor, p1, p2, "out");
+    const end = connectorAnchorTravelDir(toAnchor, p2, p1, "out");
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    // Perpendicular sides facing each other need only one corner.
+    if (["n", "s", "e", "w"].includes(fromAnchor) && ["n", "s", "e", "w"].includes(toAnchor)
+      && start.x * end.x + start.y * end.y === 0
+      && start.x * dx + start.y * dy > 0 && end.x * dx + end.y * dy < 0) {
+      internal = [start.x ? { x: p2.x, y: p1.y } : { x: p1.x, y: p2.y }];
+    } else {
+      internal = buildDefaultConnectorRoutePoints(p1, p2, routeStyle);
+    }
+    points = [p1, ...internal, p2];
+  }
   points = alignOrthogonalEndpoint(points, renderPoints.fromAnchor);
   points = alignOrthogonalEndpoint(points.slice().reverse(), renderPoints.toAnchor).reverse();
   return { routeStyle, orthogonal: true, curved: false, points, p1, p2, p1Raw, p2Raw };
