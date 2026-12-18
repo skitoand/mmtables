@@ -61,4 +61,26 @@ for(const side of ['w','e','n','s']){
   assert.ok((points[1].x-end.x)*normal.x+(points[1].y-end.y)*normal.y>0);
   for(let i=1;i<points.length;i++)assert.ok(points[i].x===points[i-1].x||points[i].y===points[i-1].y);
 }
-console.log('Connector curve/orthogonal geometry: all four free-edge sides, source and target, outward gaps, perpendicular curve tangents, center anchors — passed');
+
+// Left edge of the upper block to the top edge of the lower block.
+for (const routeStyle of ['orthogonal-horizontal', 'orthogonal-vertical']) {
+  const from = {anchor:'w', point:{x:647,y:192}};
+  const to = {anchor:'n', point:{x:432,y:546}};
+  for (const routePoints of [[], [{x:655,y:245},{x:600,y:546}], [{x:600,y:192},{x:600.2,y:546}]]) {
+    const saved = JSON.stringify(routePoints);
+    const {points} = context.getConnectorPathState({from,to,routeStyle,routePoints});
+    assert.deepEqual(Array.from(points, p => [p.x,p.y]), [[647,192],[432,192],[432,546]]);
+    assert.equal(JSON.stringify(routePoints), saved);
+  }
+  const free = (x,y) => ({anchor:'c', point:{x,y}});
+  for (const offset of [0.2, 0.6, 20]) {
+    const {points} = context.getConnectorPathState({from:free(0,0),to:free(offset,100),routeStyle});
+    for (let i=1;i<points.length;i++) {
+      assert.ok(points[i].x === points[i-1].x || points[i].y === points[i-1].y);
+    }
+  }
+  const edited = [{x:550,y:192},{x:550,y:400},{x:432,y:400}];
+  const state = context.getConnectorPathState({from,to,routeStyle,routePoints:edited});
+  assert.equal(JSON.stringify(state.points.slice(1,-1)), JSON.stringify(edited));
+}
+console.log('Connector geometry passed, including saved routes and subpixel offsets');
