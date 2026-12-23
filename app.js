@@ -4780,6 +4780,48 @@ function downloadRecoveryRecord(draft) {
   a.click(); setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
+async function discardAndViewDocument() {
+  if (!currentUser || !currentDocumentId || guestPublicView || documentEditSyncPending || transferBusy) return;
+  const key = documentSaveKey(), id = currentDocumentId, session = presenceSessionId;
+  const current = () => documentSaveKey() === key && presenceSessionId === session && !guestPublicView;
+  documentEditSyncPending = true;
+  clearTimeout(pendingPersistTimer);
+  pendingPersistTimer = null;
+  const notice = document.getElementById('document-save-notice');
+  notice?.querySelectorAll('button').forEach(button => { button.disabled = true; });
+  try {
+    await documentSaveQueue.idle();
+    if (!current()) return;
+    // Fetch first. A failed request must leave both the canvas and the recovery record intact.
+    const { document: latest } = await fetchJson(`/api/docs/${encodeURIComponent(id)}`, { cache: 'no-store', silent: true });
+    if (!current()) return;
+    if (latest?.id !== id || !latest.updatedAt || !latest.layout || typeof latest.layout !== 'object') {
+      throw new Error('Invalid document');
+    }
+    clearTimeout(pendingHistoryTimer);
+    pendingHistoryTimer = null;
+    applyDocumentLayout(latest.layout, currentSheetId);
+    currentDocumentName = latest.name;
+    currentDocumentRole = latest.role;
+    syncCurrentDocumentTitle();
+    noteDocumentUpdatedAt(latest.updatedAt);
+    documentDirtyKeys.delete(key);
+    if (documentRecoveryPendingKey === key) documentRecoveryPendingKey = null;
+    documentDrafts.remove(key);
+    clearDocumentSaveNotice(key);
+    waitingForEdit = null;
+    closeTransferDialog();
+    setDocumentOpenMode('view');
+    await Promise.all([documentDrafts.flush(key), startDocumentPresence('view')]);
+  } catch (error) {
+    if (current()) showHint('Не удалось открыть серверную версию. Повторите попытку.', 'error', 4500);
+  } finally {
+    documentEditSyncPending = false;
+    notice?.querySelectorAll('button').forEach(button => { button.disabled = false; });
+    if (current()) { syncWorkspaceAccessMode(); refreshObjectsToolbarForMode(); }
+  }
+}
+
 async function useServerDocumentVersion() {
   if (!window.confirm('Загрузить серверную версию? Локальные правки останутся отдельным черновиком в этом браузере.')) return;
   stashCurrentDocumentDraft();
@@ -4796,7 +4838,7 @@ function showDocumentSaveNotice(reason) {
   clearDocumentSaveNotice();
   documentSaveNoticeKey = key;
   const messages = {
-    conflict: 'Серверная версия изменилась. Ваши правки остаются на экране. Автосохранение приостановлено, чтобы не затереть данные.',
+    conflict: 'Документ обновлён на сервере. При выходе без сохранения локальные правки будут удалены.',
     network: 'Не удалось сохранить на сервере. Ваши правки остаются на экране.',
     locked: 'Сейчас нельзя сохранить изменения: нет доступа к редактированию. Ваши правки остаются на экране.',
     recovery: 'В этом браузере есть несохранённый черновик этого документа. Восстановите его или сохраните отдельной копией.',
@@ -4809,16 +4851,27 @@ function showDocumentSaveNotice(reason) {
   const text = document.createElement('div');
   text.textContent = messages[reason];
   host.append(text);
-  if (!['storage', 'recovery'].includes(reason)) {
+  if (!['storage', 'recovery', 'conflict'].includes(reason)) {
     const detail = document.createElement('div'); detail.dataset.saveDurability = '';
     detail.textContent = documentDraftDurabilityText(key); host.append(detail);
   }
   const actions = document.createElement('div'); actions.className = 'document-save-actions';
+  let group = actions;
   const add = (name, id, fn) => {
     const button = document.createElement('button'); button.type = 'button'; button.textContent = name;
     button.dataset.documentSaveAction = id;
-    button.addEventListener('click', () => { if (documentSaveKey() === key) void fn(); }); actions.append(button);
+    button.addEventListener('click', () => { if (documentSaveKey() === key) void fn(); }); group.append(button);
   };
+  add('Выйти без сохранения', 'discard-view', discardAndViewDocument);
+  if (reason === 'conflict') {
+    const more = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = 'Другие действия';
+    group = document.createElement('div');
+    group.className = 'document-save-actions';
+    more.append(summary, group);
+    actions.append(more);
+  }
   if (reason === 'recovery') add('Восстановить черновик', 'restore', restoreDocumentDraft);
   if (reason === 'network') add('Повторить сохранение', 'retry', () => persistCurrentDocument().catch(() => {}));
   if (documentDrafts.read(key) || documentDirtyKeys.has(key)) {
@@ -5233,6 +5286,7 @@ async function startDocumentPresence(mode = null) {
 }
 
 async function requestDocumentEditMode() {
+  if (documentEditSyncPending) return false;
   if (!currentUser || !currentDocumentId || guestPublicView) return false;
   if (!canRequestDocumentEdit()) {
     showHint("Нет прав на редактирование этого документа.", "error", 2800);
@@ -5279,6 +5333,11 @@ async function requestDocumentEditMode() {
 }
 
 async function requestDocumentViewMode() {
+  if (documentEditSyncPending) return false;
+  if (documentSaveQueue.isBlocked(documentSaveKey())) {
+    showDocumentSaveNotice('conflict');
+    return false;
+  }
   finishWheelZoom();
   if (!currentUser || !currentDocumentId || guestPublicView) return false;
   if (canEditCurrentDocument() && autoSaveEnabled) {

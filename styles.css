@@ -3745,3 +3745,12 @@ dialog.edit-transfer:not(:modal){
 .edit-transfer button:hover{box-shadow:inset 0 0 0 2px #94a3b8}
 .edit-transfer button:disabled{opacity:.6;cursor:wait}
 body.dark dialog.edit-transfer{background:#202b38;color:#f3f6fa;border-color:#475569}
+
+.document-save-actions > details { align-self: center; }
+.document-save-actions summary { cursor: pointer; padding: 6px; }
+.document-save-notice[data-reason="conflict"] button[data-document-save-action="discard-view"] {
+  color: white;
+  background: #814411;
+  border-color: #814411;
+}
+.document-save-actions button:disabled { opacity: .6; cursor: wait; }
