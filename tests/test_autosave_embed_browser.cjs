@@ -7,7 +7,7 @@ const playwright=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  const config=await new Promise((resolve,reject)=>{let buf='';fixture.stdout.on('data',b=>{buf+=b;for(const line of buf.split('\n'))if(line.startsWith('{')){try{resolve(JSON.parse(line));return}catch{}}});fixture.on('exit',code=>reject(Error(`Fixture exited ${code}: ${errors}`)));setTimeout(()=>reject(Error(errors||'Fixture timeout')),20000).unref()});
  try{for(const engine of (process.env.TEST_ENGINES||'webkit,firefox').split(',')){
   await fetch(`http://127.0.0.1:${config.mmPort}/__test/reset`,{method:'POST'});
-  const browser=await playwright[engine].launch({headless:true});
+  const browser=await playwright[engine].launch({headless:true,...(engine==="webkit" && process.env.WEBKIT_EXECUTABLE ? {executablePath:process.env.WEBKIT_EXECUTABLE} : {})});
   try{
    const context=await browser.newContext({viewport:{width:1400,height:1000}});
    await context.addCookies([{name:'kb_session',value:'embed-session',domain:'sfera.crystalsystems.ru',path:'/',secure:true,sameSite:'Lax'}]);
@@ -78,6 +78,7 @@ const playwright=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await frame.waitForFunction(()=>documentSaveQueue.isBlocked(documentSaveKey()));
    assert.match(await frame.locator('.shape-rect .shape-text').innerText(),/LOCAL NEWEST/);
    assert.match(JSON.stringify((await saved()).document.layout),/SERVER VERSION/);
+   await frame.locator('#document-save-notice summary').click();
    await frame.locator('[data-document-save-action="copy"]').click();
    await frame.waitForFunction(()=>currentDocumentId&&currentDocumentId!=='abcdef123456');
    await frame.waitForFunction(()=>canEditCurrentDocument());
@@ -95,7 +96,7 @@ const playwright=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    assert.equal(maxActive,1);
    await frame.evaluate(()=>requestDocumentViewMode());
    const standalone=await context.newPage();standalone.on('console',m=>{if(m.type()==='error')console.error('standalone:',m.text())});await standalone.goto('https://mmtable.crystalsystems.ru/d/abcdef123456');
-   await standalone.waitForFunction(()=>typeof currentDocumentId!=='undefined'&&currentDocumentId==='abcdef123456');
+   await standalone.waitForFunction(()=>typeof currentDocumentId!=='undefined'&&currentDocumentId==='abcdef123456'&&presenceTimer&&!documentRecoveryPendingKey);
    await standalone.evaluate(()=>requestDocumentEditMode());await standalone.waitForFunction(()=>canEditCurrentDocument());
    await standalone.evaluate(()=>startInlineShapeEditing(document.querySelector('.shape-rect')));
    await standalone.locator('.shape-rect .shape-text[contenteditable="true"]').fill('STANDALONE SAVE');
