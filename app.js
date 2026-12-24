@@ -569,8 +569,9 @@ const documentSaveQueue = DocumentSave.createQueue({
       currentDocumentId === job.docId && presenceSessionId === job.sessionId;
     if (!sameEditor()) throw new Error("save_editor_changed");
     const previous = confirmedLayout;
-    const changes = previous?.key === job.key && previous.version === base
-      ? DocumentSave.layoutChanges(previous.layout, job.layout) : null;
+    const hasBase = previous?.key === job.key && previous.version === base;
+    job.serverLayout = hasBase ? DocumentSave.alignShapeOrder(previous.layout, job.layout) : job.layout;
+    const changes = hasBase ? DocumentSave.layoutChanges(previous.layout, job.serverLayout) : null;
     const send = () => fetchJson("/api/layout", {
       method: "POST", headers: {"Content-Type": "application/json"}, silent: true,
       signal: job.transferSignal,
@@ -596,7 +597,7 @@ const documentSaveQueue = DocumentSave.createQueue({
     const clean = documentDrafts.acknowledge(job.key, job.layout, base, result.updatedAt);
     if (documentSaveKey() === job.key) {
       currentDocumentUpdatedAt = String(result.updatedAt);
-      confirmedLayout = {key: job.key, version: currentDocumentUpdatedAt, layout: job.layout};
+      confirmedLayout = {key: job.key, version: currentDocumentUpdatedAt, layout: job.serverLayout};
       flushCurrentSheetLayout();
       const sameCanvas = DocumentSave.layoutsEqual(buildDocumentLayoutPayload(), job.layout);
       if (clean && sameCanvas) { documentDirtyKeys.delete(job.key); clearDocumentSaveNotice(job.key); }
@@ -9753,9 +9754,18 @@ function updateFrameMembership(frame) {
   reorderFrameBehindChildren(frame);
 }
 
-function updateShapeFrameMembershipAfterMove(node) {
+function updateShapeFrameMembershipAfterMove(node, previousPosition = null) {
   if (!node) return;
   const shapeBounds = getElementLogicalBox(node);
+  if (previousPosition && !isFrameShape(node)) {
+    const {left, top} = previousPosition;
+    const before = {left, top, right: left + shapeBounds.width, bottom: top + shapeBounds.height};
+    const crossedBoundary = Array.from(desktop.querySelectorAll(".shape-frame")).some(frame => {
+      const bounds = getElementLogicalBox(frame);
+      return boundsContainShape(bounds, before) !== boundsContainShape(bounds, shapeBounds);
+    });
+    if (!crossedBoundary) return;
+  }
   const currentFrameId = getShapeFrameId(node);
   if (currentFrameId) {
     const frame = getFrameShapeById(currentFrameId);
@@ -11988,15 +11998,17 @@ function nudgeSelection(dx, dy) {
     if (selectedGroupId) ids.add(getGroupConnId(selectedGroupId));
     applyDraggedConnectorEntries(buildDraggedConnectorEntries(ids, multiSelectedConnectorIds), dx, dy);
   }
+  const previousPositions = new Map();
   for (const node of moved) {
     const box = getElementLogicalBox(node);
+    previousPositions.set(node, box);
     setNodePosition(node, box.left + dx, box.top + dy);
     layoutConnectorPoints(node);
   }
   for (const node of targets) {
     markBpTaskManualPosition(node);
     if (isFrameShape(node)) updateFrameMembership(node);
-    updateShapeFrameMembershipAfterMove(node);
+    updateShapeFrameMembershipAfterMove(node, previousPositions.get(node));
   }
   if (selectedGroupId) updateGroupSelectionBox();
   updateDesktopExtent();
@@ -12085,7 +12097,7 @@ function finishBulkSelectionDrag(lastDrag) {
     });
     const movedNodes = lastDrag.members.map((entry) => entry.node).filter(Boolean);
     movedNodes.filter((node) => isFrameShape(node)).forEach((node) => updateFrameMembership(node));
-    movedNodes.forEach((node) => updateShapeFrameMembershipAfterMove(node));
+    lastDrag.members.forEach(entry => updateShapeFrameMembershipAfterMove(entry.node, entry));
   }
   updateDesktopExtent();
   saveLayout();
@@ -12292,7 +12304,7 @@ function attachDrag(node, handle, opts = {}) {
       updateFrameMembership(node);
       updateShapeFrameMembershipAfterMove(node);
     } else {
-      updateShapeFrameMembershipAfterMove(node);
+      updateShapeFrameMembershipAfterMove(node, {left: lastDrag.l, top: lastDrag.t});
     }
     updateDesktopExtent();
     saveLayout();

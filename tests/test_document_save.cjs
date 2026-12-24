@@ -79,3 +79,13 @@ const job = (key, text, base='v1') => ({key,docId:key,base,layout:{sheets:[{text
   assert.equal((await loading).base,'new-base','A late database read cannot replace a newer edit');await racing.flush('race');
   console.log('Document save queue/drafts: serialized/coalesced saves, scoped versions, 409 pause, network retry, account isolation, late acknowledgements storage failure, durable large drafts and ordered deletion — passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+{
+  const {alignShapeOrder, layoutChanges} = require('../document-save.js');
+  const sheet = shapes => ({sheets: [{id: 3, layout: {shapes}}]});
+  const old = sheet([{id: 'first', left: 1}, {id: 'second', left: 2}]);
+  const rendered = sheet([{id: 'second', left: 3}, {id: 'first', left: 1}]);
+  assert.deepEqual(layoutChanges(old, alignShapeOrder(old, rendered)), [
+    {path: ['sheets', 0, 'layout', 'shapes', 1, 'left'], value: 3}
+  ]);
+}

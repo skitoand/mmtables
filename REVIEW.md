@@ -1,5 +1,12 @@
 # Review — журнал выкладок MIndMapTable
 
+## 24.12.2026 — журнал документов, сохранение изменившихся полей и выбор на рабочем столе
+
+- Опубликован `5f0381fc995b2af56f8437ab6aee25d080be5f81` из [PR 46](https://github.com/skitoand/mmtables/pull/46). [GitHub Actions](https://github.com/skitoand/mmtables/actions/runs/51541719341) подтвердил выкладку со второй попытки. В первой попытке заключительная загрузка HTML с runner превысила 15 секунд.
+- Резервные копии в `/opt/apps/backups/` — `mmtable-PROD-BACKUP-20261224-080458-before-deploy.tar.gz` и `mmtable-PROD-BACKUP-20261224-080836-before-deploy.tar.gz`.
+- SQLite фиксирует открытия, обновления, передачу собственного сеанса, запросы редактирования и сохранённые поля. Клиент передаёт изменения относительно подтверждённой версии. Стрелки сдвигают выделение, а выбор фрейма работает по названию и контуру.
+- Прошли 57 тестов Python и проверки WebKit. Публичные HTML, JS и CSS совпали с коммитом, API ответил HTTP 200, таблица журнала появилась в рабочей БД.
+
 ## 2026-12-18 — прямоугольные стрелки
 
 - Опубликован `d8e51e28b3622fe56112b723cf134f68e359aa79` из [PR 43](https://github.com/skitoand/mmtables/pull/43). Проверка и деплой в [GitHub Actions](https://github.com/skitoand/mmtables/actions/runs/50228042181) прошли успешно.
