@@ -97,19 +97,19 @@ for (const routeStyle of ['orthogonal-horizontal', 'orthogonal-vertical']) {
 for (const [fromSide,toSide,vx,vy] of [['s','n',0,1],['n','s',0,-1],['e','w',1,0],['w','e',-1,0]]) {
   for (const routeStyle of ['orthogonal-horizontal','orthogonal-vertical']) {
     const from = {anchor:fromSide,point:{x:200,y:200}};
-    for (const offset of [24,1,0.2,0,-0.2,-1,-24]) {
+    for (const offset of [24,3.01,3,1,0.2,0,-0.2,-1,-3,-3.01,-24]) {
       const to = {anchor:toSide,point:{x:200+vx*160+vy*offset,y:200+vy*160+vx*offset}};
       const {points} = context.getConnectorPathState({from,to,routeStyle});
-      assert.equal(points.length,offset===0?2:4);
+      assert.equal(points.length,Math.abs(offset)<=3?2:4);
       const length = points.slice(1).reduce((sum,p,i)=>sum+Math.hypot(p.x-points[i].x,p.y-points[i].y),0);
-      assert.ok(Math.abs(length-(160+Math.abs(offset)))<0.00001);
+      assert.ok(Math.abs(length-(160+(Math.abs(offset)<=3?0:Math.abs(offset))))<0.00001);
     }
   }
 }
 for (const offset of [2,0.2,0,-0.2,-2]) {
   const block=(x,y)=>({anchor:'c',point:{x,y},node:{left:x-30,top:y-16,width:60,height:32}});
   const path=context.getConnectorPathState({from:block(200,100),to:block(200+offset,390),routeStyle:'orthogonal-horizontal'});
-  assert.equal(path.points.length,offset===0?2:4);
-  assert.equal(path.p1.x,200);
-  assert.equal(path.p2.x,200+offset);
+  assert.equal(path.points.length,Math.abs(offset)<=3?2:4);
+  assert.equal(path.p1.x,200+offset/2);
+  assert.equal(path.p2.x,path.p1.x);
 }

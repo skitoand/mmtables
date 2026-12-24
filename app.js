@@ -14473,6 +14473,20 @@ function getConnectorPathState(conn) {
   points = alignOrthogonalEndpoint(points, renderPoints.fromAnchor);
   points = alignOrthogonalEndpoint(points.slice().reverse(), renderPoints.toAnchor).reverse();
   points = normalizeConnectorRoutePoints(points, 0);
+  // Fractional port positions can straddle the shape movement grid forever.
+  // Project only a narrow, forward-running elbow onto its common centerline.
+  const sides = renderPoints.fromAnchor + renderPoints.toAnchor;
+  if (["ns", "sn", "ew", "we"].includes(sides)) {
+    const cross = sides === "ns" || sides === "sn" ? "x" : "y";
+    const along = cross === "x" ? "y" : "x";
+    const sign = sides === "sn" || sides === "ew" ? 1 : -1;
+    const center = (p1[cross] + p2[cross]) / 2;
+    if (sign * (p2[along] - p1[along]) > 0 && points.every((p, i) =>
+      Math.abs(p[cross] - center) <= 1.5 && (!i || sign * (p[along] - points[i-1][along]) >= 0))) {
+      const first = {...p1, [cross]:center}, last = {...p2, [cross]:center};
+      return { routeStyle, orthogonal: true, curved: false, points:[first,last], p1:first, p2:last, p1Raw, p2Raw };
+    }
+  }
   return { routeStyle, orthogonal: true, curved: false, points, p1, p2, p1Raw, p2Raw };
 }
 
