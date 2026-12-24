@@ -19,6 +19,28 @@
     return keys.length === other.length && keys.every(key =>
       Object.prototype.hasOwnProperty.call(b, key) && layoutsEqual(a[key], b[key]));
   }
+  // Frame membership and selection can reorder DOM children. The persisted
+  // stacking order lives in zIndex, while each shape is identified by its id.
+  function alignShapeOrder(previous, current) {
+    if (!Array.isArray(previous?.sheets) || !Array.isArray(current?.sheets)) return current;
+    const previousSheets = new Map(previous.sheets.map(sheet => [sheet.id, sheet]));
+    return {...current, sheets: current.sheets.map(sheet => {
+      const old = previousSheets.get(sheet.id)?.layout?.shapes;
+      const shapes = sheet.layout?.shapes;
+      if (!Array.isArray(old) || !Array.isArray(shapes)) return sheet;
+      const byId = new Map(shapes.map(shape => [shape.id, shape]));
+      if (byId.size !== shapes.length || shapes.some(shape => !shape.id)) return sheet;
+      const ordered = [];
+      for (const shape of old) {
+        if (byId.has(shape.id)) {
+          ordered.push(byId.get(shape.id));
+          byId.delete(shape.id);
+        }
+      }
+      for (const shape of byId.values()) ordered.push(shape);
+      return {...sheet, layout: {...sheet.layout, shapes: ordered}};
+    })};
+  }
   // JSON changes are addressed against the exact, acknowledged document version.
   function layoutChanges(before, after) {
     const changes = [];
@@ -248,5 +270,5 @@
     };
   }
 
-  return {layoutChanges, layoutsEqual, recoveryContentEqual, createQueue, createDraftStore, createPersistentDraftStore};
+  return {alignShapeOrder, layoutChanges, layoutsEqual, recoveryContentEqual, createQueue, createDraftStore, createPersistentDraftStore};
 });
