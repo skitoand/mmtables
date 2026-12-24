@@ -1,0 +1,52 @@
+const assert = require('node:assert/strict');
+require('./workspace_browser.cjs')(async ({context, base}) => {
+  await context.request.post(base+'/auth/register', {data:{email:'route@example.test', password:'route-test-123'}});
+  const page = await context.newPage();
+  await page.goto(base);
+  await page.waitForFunction(() => typeof currentDocumentId !== 'undefined' && currentDocumentId);
+  await page.evaluate(async () => {
+    await openDocumentById(currentDocumentId);
+    await requestDocumentEditMode();
+    zoom=1.51; applyZoom();
+    const p=getDesktopPoint(490,340);
+    for(const [id,dy] of [['source',0],['target',210]]) {
+      createShapeRectangle({id,left:p.x+'px', top:(p.y+dy)+'px',width:'100px',height:'45px'},false);
+    }
+    const conn={id:'edit-test',from:{nodeId:'source',anchor:'edge',rx:0,ry:.4},
+      to:{nodeId:'target',anchor:'edge',rx:0,ry:.4},routeStyle:'orthogonal-horizontal',gapStart:5,gapEnd:5,
+      routePoints:[{x:p.x-12,y:p.y+12},{x:p.x-22,y:p.y+30},{x:p.x-10,y:p.y+70}]};
+    connectors.push(conn);
+    formatToggle.checked=true;
+    formatPanel.classList.remove('is-collapsed');
+    selectConnector(conn.id); renderConnectors();
+  });
+  const preview=page.locator('#fpConnRouteStyle .fp-arrow-select-preview path');
+  assert.equal(await preview.isVisible(),true);
+  assert.notEqual(await preview.evaluate(el=>getComputedStyle(el).stroke),'none');
+  const geometry=()=>page.evaluate(()=>{
+    const c=connectors.find(c=>c.id==='edit-test');
+    return getConnectorPathState(c).points;
+  });
+  const original=await geometry();
+  assert.equal(original.length,4);
+  async function drag(index, fraction, dx, dy) {
+    const pt=await page.evaluate(([i,k])=>{
+      const c=connectors.find(c=>c.id==='edit-test'), points=getConnectorPathState(c).points;
+      const a=points[i], b=points[i+1];
+      return desktopPointToClient(a.x+(b.x-a.x)*k,a.y+(b.y-a.y)*k);
+    },[index,fraction]);
+    await page.mouse.move(pt.x,pt.y); await page.mouse.down();
+    await page.mouse.move(pt.x+dx,pt.y+dy,{steps:10}); await page.mouse.up();
+    const points=await geometry();
+    assert.deepEqual(points[0],original[0]); assert.deepEqual(points.at(-1),original.at(-1));
+    for(let i=1;i<points.length;i++)assert.ok(points[i].x===points[i-1].x||points[i].y===points[i-1].y);
+    return points;
+  }
+  const moved=await drag(1,.5,-90,0);
+  assert.ok(Math.abs((moved[1].x-original[1].x)*1.51+90)<2);
+  const adjusted=await drag(0,.35,0,45);
+  assert.ok(adjusted.some((p,i)=>i && p.y===adjusted[i-1].y && Math.abs((p.y-original[0].y)*1.51-45)<2));
+  await page.evaluate(async()=>{await persistCurrentDocument(); await reloadCurrentDocumentFromServer({quiet:true});});
+  assert.deepEqual(await geometry(),adjusted);
+  console.log('Route preview, stale bends, attached segment drag on both axes at 151%, save and reopen passed.');
+}).catch(error=>{console.error(error);process.exitCode=1;});

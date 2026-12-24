@@ -14401,8 +14401,18 @@ function getConnectorPathState(conn) {
     const end = connectorAnchorTravelDir(toAnchor, p2, p1, "out");
     const dx = p2.x - p1.x;
     const dy = p2.y - p1.y;
-    // Perpendicular sides facing each other need only one corner.
-    if (["n", "s", "e", "w"].includes(fromAnchor) && ["n", "s", "e", "w"].includes(toAnchor)
+    if (fromAnchor === toAnchor && ["n", "s", "e", "w"].includes(fromAnchor)
+        && (start.x ? dy !== 0 : dx !== 0)) {
+      // Both ends leave the same side: the connecting lane belongs outside both.
+      const distance = 24;
+      if (start.x) {
+        const x = start.x < 0 ? Math.min(p1.x, p2.x) - distance : Math.max(p1.x, p2.x) + distance;
+        internal = [{x, y: p1.y}, {x, y: p2.y}];
+      } else {
+        const y = start.y < 0 ? Math.min(p1.y, p2.y) - distance : Math.max(p1.y, p2.y) + distance;
+        internal = [{x: p1.x, y}, {x: p2.x, y}];
+      }
+    } else if (["n", "s", "e", "w"].includes(fromAnchor) && ["n", "s", "e", "w"].includes(toAnchor)
       && start.x * end.x + start.y * end.y === 0
       && start.x * dx + start.y * dy > 0 && end.x * dx + end.y * dy < 0) {
       internal = [start.x ? { x: p2.x, y: p1.y } : { x: p1.x, y: p2.y }];
@@ -14689,6 +14699,7 @@ function projectPointOntoConnectorPath(points, x, y) {
       best = {
         x: px,
         y: py,
+        segmentIndex: seg.index,
         offset: metrics.total ? (seg.start + (seg.len * t)) / metrics.total : 0.5,
         distance
       };
@@ -14850,53 +14861,50 @@ function getConnectorSegments(points) {
   return segments;
 }
 
-function updateConnectorRoutePointsFromSegmentDrag(conn, segmentIndex, cursorPoint) {
-  const state = getConnectorPathState(conn);
-  if (!state || !state.orthogonal) return segmentIndex;
-  const fullPoints = state.points.map(cloneConnectorPoint);
-  const internal = fullPoints.slice(1, -1).map(cloneConnectorPoint);
-  const a = fullPoints[segmentIndex];
-  const b = fullPoints[segmentIndex + 1];
-  if (!a || !b) return segmentIndex;
-  const startInternal = segmentIndex > 0;
-  const endInternal = segmentIndex < fullPoints.length - 2;
-  const horizontal = Math.abs(a.y - b.y) < 0.5;
-  let activeSegmentIndex = segmentIndex;
-  if (horizontal) {
-    const nextY = cursorPoint.y;
-    if (startInternal && endInternal) {
-      internal[segmentIndex - 1].y = nextY;
-      internal[segmentIndex].y = nextY;
-    } else if (startInternal) {
-      internal[segmentIndex - 1].y = nextY;
-      internal.splice(segmentIndex, 0, { x: b.x, y: nextY });
-    } else if (endInternal) {
-      internal[segmentIndex].y = nextY;
-      internal.splice(segmentIndex, 0, { x: a.x, y: nextY });
-      activeSegmentIndex = segmentIndex + 1;
-    } else {
-      internal.splice(0, 0, { x: a.x, y: nextY }, { x: b.x, y: nextY });
-      activeSegmentIndex = 1;
-    }
-  } else {
-    const nextX = cursorPoint.x;
-    if (startInternal && endInternal) {
-      internal[segmentIndex - 1].x = nextX;
-      internal[segmentIndex].x = nextX;
-    } else if (startInternal) {
-      internal[segmentIndex - 1].x = nextX;
-      internal.splice(segmentIndex, 0, { x: nextX, y: b.y });
-    } else if (endInternal) {
-      internal[segmentIndex].x = nextX;
-      internal.splice(segmentIndex, 0, { x: nextX, y: a.y });
-      activeSegmentIndex = segmentIndex + 1;
-    } else {
-      internal.splice(0, 0, { x: nextX, y: a.y }, { x: nextX, y: b.y });
-      activeSegmentIndex = 1;
-    }
+function routePointsForSegmentDrag(points, index, offset) {
+  const a = points[index], b = points[index + 1];
+  const axis = a.x === b.x ? "x" : "y";
+  const along = axis === "x" ? "y" : "x";
+  const stub = Math.sign(b[along] - a[along]) * Math.min(20, Math.abs(b[along] - a[along]) / 4);
+  const start = {...a}, end = {...b};
+  const bends = points.slice(1, index);
+  if (index === 0) {
+    start[along] += stub;
+    bends.push({...start});
   }
-  conn.routePoints = normalizeConnectorRoutePoints(internal);
-  return activeSegmentIndex;
+  start[axis] += offset;
+  if (index === points.length - 2) end[along] -= stub;
+  bends.push(start, {...end, [axis]: end[axis] + offset});
+  if (index === points.length - 2) bends.push(end);
+  return normalizeConnectorRoutePoints(bends.concat(points.slice(index + 2, -1)));
+}
+
+function startConnectorSegmentDrag(e, conn, points, index) {
+  if (e.button !== 0 || !canEditCurrentDocument()) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const axis = points[index].x === points[index + 1].x ? "x" : "y";
+  const origin = getDesktopPoint(e.clientX, e.clientY)[axis];
+  const original = conn.routePoints;
+  const move = ev => {
+    if (ev.pointerId !== e.pointerId) return;
+    const offset = getDesktopPoint(ev.clientX, ev.clientY)[axis] - origin;
+    conn.routePoints = Math.abs(offset) < 0.5 ? original : routePointsForSegmentDrag(points, index, offset);
+    renderConnectors();
+  };
+  const finish = ev => {
+    if (ev.pointerId !== e.pointerId) return;
+    document.removeEventListener("pointermove", move);
+    document.removeEventListener("pointerup", finish);
+    document.removeEventListener("pointercancel", finish);
+    if (ev.type === "pointercancel") {
+      conn.routePoints = original;
+      renderConnectors();
+    } else if (conn.routePoints !== original) saveLayout();
+  };
+  document.addEventListener("pointermove", move);
+  document.addEventListener("pointerup", finish);
+  document.addEventListener("pointercancel", finish);
 }
 
 function getOffsetPointFromShapeCenter(node, otherPoint, offsetPx = 5, preferredDirection = null) {
@@ -15144,6 +15152,7 @@ function appendConnectorOverlayHandle(point, opts = {}) {
   handle.className = "conn-overlay-handle";
   if (opts.preview) handle.classList.add("preview");
   if (opts.segment) handle.classList.add("segment");
+  if (opts.horizontal) handle.classList.add("horizontal");
   handle.style.left = `${point.x}px`;
   handle.style.top = `${point.y}px`;
   handle.style.zIndex = String(getConnectorOverlayHandleZIndex());
@@ -16035,6 +16044,12 @@ function renderConnectors() {
         toggleConnectorMultiSelection(c.id);
         return;
       }
+      if (selectedConnector === c.id && state.orthogonal) {
+        const point = getDesktopPoint(e.clientX, e.clientY);
+        const hit = projectPointOntoConnectorPath(state.points, point.x, point.y);
+        if (hit.segmentIndex != null) startConnectorSegmentDrag(e, c, state.points, hit.segmentIndex);
+        return;
+      }
       selectConnector(c.id);
     };
     const hitLine = document.createElementNS("http://www.w3.org/2000/svg", "path");
@@ -16132,25 +16147,10 @@ function renderConnectors() {
           appendConnectorOverlayHandle({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, {
             connectorId: c.id,
             segment: true,
+            horizontal: a.y === b.y,
             segmentIndex: index,
             onPointerDown: (e) => {
-            e.stopPropagation();
-            const connId = e.currentTarget.dataset.connectorId;
-            let dragSegmentIndex = Number(e.currentTarget.dataset.segmentIndex) || 0;
-            const move = (ev) => {
-              const conn = connectors.find((it) => it.id === connId);
-              if (!conn) return;
-              const pt = getDesktopPoint(ev.clientX, ev.clientY);
-              dragSegmentIndex = updateConnectorRoutePointsFromSegmentDrag(conn, dragSegmentIndex, pt);
-              renderConnectors();
-            };
-            const up = () => {
-              document.removeEventListener("pointermove", move);
-              document.removeEventListener("pointerup", up);
-              saveLayout();
-            };
-            document.addEventListener("pointermove", move);
-            document.addEventListener("pointerup", up);
+              startConnectorSegmentDrag(e, c, state.points, index);
             }
           });
         });

@@ -1177,7 +1177,8 @@ body.option-spawn-mode .conn-hit-line{
 .conn-preview-handle{pointer-events:none;filter:drop-shadow(0 0 4px rgba(14,165,233,.35))}
 .conn-segment-handle{fill:#38bdf8;stroke:#fff;stroke-width:2}
 .conn-overlay-handle{position:absolute;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;background:#fff;border:2px solid #0ea5e9;box-sizing:border-box;cursor:crosshair;pointer-events:auto;z-index:10027;box-shadow:0 0 0 1px rgba(255,255,255,.65),0 2px 6px rgba(15,23,42,.18)}
-.conn-overlay-handle.segment{background:#38bdf8;border-color:#fff}
+.conn-overlay-handle.segment{background:#38bdf8;border-color:#fff;cursor:ew-resize}
+.conn-overlay-handle.segment.horizontal{cursor:ns-resize}
 .conn-overlay-handle.preview{pointer-events:none;box-shadow:0 0 0 3px rgba(14,165,233,.18),0 2px 6px rgba(15,23,42,.18)}
 .conn-label{position:absolute;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:3px;pointer-events:none;user-select:none;-webkit-user-select:none}
 .conn-label.selected{pointer-events:auto;cursor:grab}
@@ -2746,6 +2747,8 @@ body.dark .fp-mindmap-option.is-active{
   height: 100%;
 }
 
+.fp-arrow-select-preview line,
+.fp-arrow-select-preview path,
 .fp-arrow-option line,
 .fp-arrow-option path{
   stroke: #3b3b3b;
@@ -2755,6 +2758,7 @@ body.dark .fp-mindmap-option.is-active{
   stroke-linejoin: round;
 }
 
+.fp-arrow-select-preview [fill="none"],
 .fp-conn-route-option path[fill="none"],
 .fp-conn-route-option line{
   fill:none;
