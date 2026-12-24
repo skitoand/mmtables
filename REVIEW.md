@@ -1,5 +1,12 @@
 # Review — журнал выкладок MIndMapTable
 
+## 24.12.2026 — вставка изображений из буфера обмена
+
+- Опубликован `75e2e8415314858651d863aff195b4e5a60766d8` из [PR 61](https://github.com/skitoand/mmtables/pull/61). [Проверка и деплой](https://github.com/skitoand/mmtables/actions/runs/51570183155) завершились успешно.
+- Резервная копия до выкладки — `/opt/apps/backups/mmtable-PROD-BACKUP-20261224-105629-before-deploy.tar.gz`.
+- Вставка изображений на холст использует данные события paste. Сочетания Command+V и Ctrl+V передают управление браузеру.
+- В WebKit проверены события клавиатуры и вставки PNG, вставка фигуры, перенос файла и повторное открытие документа. Сервис активен, установленный SHA и публичные HTML, JS, CSS подтверждены, /api/me вернул HTTP 200.
+
 ## 24.12.2026 — выравнивание стрелки при небольшом смещении
 
 - Опубликован `9505e8c61a4ee30e7bc8193094aeda36c3cceef8` из [PR 59](https://github.com/skitoand/mmtables/pull/59). [Проверка и деплой](https://github.com/skitoand/mmtables/actions/runs/51567629821) завершились успешно.
