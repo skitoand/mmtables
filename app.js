@@ -10956,7 +10956,7 @@ function resolveInsertSpawnPoint(spawnPoint) {
   if (resolved && Number.isFinite(Number(resolved.x)) && Number.isFinite(Number(resolved.y))) {
     return { x: Number(resolved.x), y: Number(resolved.y) };
   }
-  return lastDesktopPointer || getViewportCenterDesktopPoint();
+  return getVisibleInsertPoint(lastDesktopPointer);
 }
 
 function getContextShapeMenuItems(_spawnPoint) {
@@ -11481,7 +11481,7 @@ function populateObjectsToolbar() {
   objectsToolbar.innerHTML = "";
   const editable = canEditCurrentDocument();
   const items = editable
-    ? getDesktopInsertMenuItems(() => lastDesktopPointer || getViewportCenterDesktopPoint())
+    ? getDesktopInsertMenuItems(() => getVisibleInsertPoint(lastDesktopPointer))
     : [];
   items.forEach((item) => {
     const itemDisabled = !!item.disabled || !editable;
@@ -11704,8 +11704,7 @@ function getImageSpawnPoint(point) {
   if (point && Number.isFinite(point.x) && Number.isFinite(point.y)) {
     return { x: point.x, y: point.y };
   }
-  const vr = viewportEl.getBoundingClientRect();
-  return getDesktopPoint(vr.left + vr.width / 2, vr.top + vr.height / 2);
+  return getVisibleInsertPoint();
 }
 
 function fitImageDimensions(naturalW, naturalH, maxW = 560) {
@@ -13580,10 +13579,32 @@ function copySelectedShapes() {
   return true;
 }
 
-function getViewportCenterDesktopPoint() {
-  if (!viewportEl) return { x: 200, y: 200 };
-  const vr = viewportEl.getBoundingClientRect();
-  return getDesktopPoint(vr.left + vr.width / 2, vr.top + vr.height / 2);
+// Choose a visible canvas region even when the floating inspector covers its center.
+function getVisibleInsertPoint(point = null, width = 0, height = 0) {
+  const view = viewportEl.getBoundingClientRect();
+  const left = Math.max(0, view.left), top = Math.max(0, view.top);
+  const right = Math.min(innerWidth, view.right), bottom = Math.min(innerHeight, view.bottom);
+  let region = [left, top, right, bottom];
+  const panel = formatPanel?.getBoundingClientRect();
+  if (panel?.width && panel.height && panel.left < right && panel.right > left && panel.top < bottom && panel.bottom > top) {
+    const choices = [
+      [left, top, Math.max(left, panel.left), bottom],
+      [Math.min(right, panel.right), top, right, bottom],
+      [left, top, right, Math.max(top, panel.top)],
+      [left, Math.min(bottom, panel.bottom), right, bottom]
+    ];
+    const area = r => (r[2] - r[0]) * (r[3] - r[1]);
+    const largest = choices.reduce((a,b) => area(a) >= area(b) ? a : b);
+    if (area(largest) > 0) region = largest;
+  }
+  const lo = getDesktopPoint(region[0], region[1]);
+  const hi = getDesktopPoint(region[2], region[3]);
+  const inside = point && point.x >= lo.x && point.x <= hi.x && point.y >= lo.y && point.y <= hi.y;
+  function coordinate(min, max, size, value) {
+    const margin = Math.min((max-min)/2, size/2 + 8/getDesktopZoom());
+    return inside ? clamp(value, min+margin, max-margin) : (min+max)/2;
+  }
+  return {x:coordinate(lo.x, hi.x, width, point?.x), y:coordinate(lo.y, hi.y, height, point?.y)};
 }
 
 function updateLastDesktopPointer(clientX, clientY) {
@@ -13600,14 +13621,13 @@ function parseClipboardDimensionPx(value, fallback = 0) {
 
 function getClipboardPayloadBounds(payload) {
   const shapes = payload?.shapes || [];
-  if (!shapes.length) return null;
   let left = Infinity;
   let top = Infinity;
   let right = -Infinity;
   let bottom = -Infinity;
   shapes.forEach((item) => {
-    const l = parseClipboardDimensionPx(item.left);
-    const t = parseClipboardDimensionPx(item.top);
+    const l = (parseFloat(item.left) || 0);
+    const t = (parseFloat(item.top) || 0);
     const w = parseClipboardDimensionPx(item.width, 220);
     const h = parseClipboardDimensionPx(item.height, 120);
     left = Math.min(left, l);
@@ -13615,6 +13635,18 @@ function getClipboardPayloadBounds(payload) {
     right = Math.max(right, l + w);
     bottom = Math.max(bottom, t + h);
   });
+  for (const connector of payload?.connectors || []) {
+    const points = [connector.from, connector.to]
+      .filter(end => end && (!shapes.length || !(end.nodeId || end.shapeId)))
+      .map(getConnectorPoint);
+    for (const p of points.concat(connector.routePoints || [])) {
+      if (!Number.isFinite(p?.x) || !Number.isFinite(p?.y)) continue;
+      left = Math.min(left, p.x);
+      right = Math.max(right, p.x);
+      top = Math.min(top, p.y);
+      bottom = Math.max(bottom, p.y);
+    }
+  }
   if (!Number.isFinite(left)) return null;
   return {
     left,
@@ -13628,9 +13660,9 @@ function getClipboardPayloadBounds(payload) {
 
 function resolveClipboardPasteOffset(payload, mode = "cursor", pointOverride = null) {
   if (mode === "duplicate") return { offsetX: 24, offsetY: 24 };
-  const point = pointOverride || lastDesktopPointer || getViewportCenterDesktopPoint();
   const bounds = getClipboardPayloadBounds(payload);
   if (!bounds) return { offsetX: 24, offsetY: 24 };
+  const point = getVisibleInsertPoint(pointOverride || lastDesktopPointer, bounds.right-bounds.left, bounds.bottom-bounds.top);
   return {
     offsetX: point.x - bounds.centerX,
     offsetY: point.y - bounds.centerY
@@ -13641,7 +13673,7 @@ function pasteShapeClipboardAtClient(sourcePayload, clientX, clientY) {
   const payload = normalizeShapeClipboardPayload(sourcePayload);
   if (!payload) return false;
   shapeClipboard = payload;
-  const point = getDesktopPoint(clientX, clientY);
+  const point = Number.isFinite(clientX) && Number.isFinite(clientY) ? getDesktopPoint(clientX, clientY) : null;
   const { offsetX, offsetY } = resolveClipboardPasteOffset(payload, "cursor", point);
   return pasteShapeClipboard(offsetX, offsetY, payload);
 }
@@ -13734,7 +13766,7 @@ async function pasteImageFromSystemClipboard(point = null) {
       if (!imageType) continue;
       const blob = await item.getType(imageType);
       if (!blob || !String(blob.type || "").startsWith("image/")) continue;
-      const spawn = point || lastDesktopPointer || getViewportCenterDesktopPoint();
+      const spawn = point || getVisibleInsertPoint(lastDesktopPointer);
       await insertImageFromBlob(blob, spawn);
       return true;
     }
@@ -25711,6 +25743,25 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+// Handle native file drags separately from canvas gestures and text drags.
+viewportEl.addEventListener("dragover", e => {
+  if (!e.dataTransfer?.types.includes("Files")) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = canEditCurrentDocument() && !formatPanel?.contains(e.target) ? "copy" : "none";
+});
+viewportEl.addEventListener("drop", async e => {
+  if (!e.dataTransfer?.types.includes("Files")) return;
+  e.preventDefault();
+  if (!canEditCurrentDocument() || formatPanel?.contains(e.target)) return;
+  const point = getDesktopPoint(e.clientX, e.clientY);
+  const files = Array.from(e.dataTransfer.files).filter(file => file.type.startsWith("image/"));
+  const doc = currentDocumentId, sheet = currentSheetId;
+  for (const [i, file] of files.entries()) {
+    if (doc !== currentDocumentId || sheet !== currentSheetId) break;
+    await insertImageFromBlob(file, {x:point.x + 16*i, y:point.y + 16*i});
+  }
+});
+
 document.addEventListener("paste", (e) => {
   const target = e.target;
   const typing = !!(target && (target.closest("input, textarea, select") || target.isContentEditable));
@@ -25723,7 +25774,7 @@ document.addEventListener("paste", (e) => {
     if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
     const point = Number.isFinite(e.clientX) && Number.isFinite(e.clientY)
       ? getDesktopPoint(e.clientX, e.clientY)
-      : (lastDesktopPointer || getViewportCenterDesktopPoint());
+      : (getVisibleInsertPoint(lastDesktopPointer));
     void insertImageFromBlob(imageBlob, point);
     return;
   }
