@@ -14173,12 +14173,9 @@ function getConnectorRenderPoints(conn) {
   const gapEnd = Number(conn.gapEnd ?? conn.gap ?? 30);
   const fromNode = connectorEndHasCell(conn.from) ? null : getConnectableFromEnd(conn.from);
   const toNode = connectorEndHasCell(conn.to) ? null : getConnectableFromEnd(conn.to);
-  const previewInternal = normalizeConnectorRoutePoints(conn.routePoints).map(cloneConnectorPoint);
-  const defaultInternal = previewInternal.length
-    ? previewInternal
-    : buildDefaultConnectorRoutePoints(p1Raw, p2Raw, routeStyle);
-  const fromReferencePoint = defaultInternal.length ? defaultInternal[0] : p2Raw;
-  const toReferencePoint = defaultInternal.length ? defaultInternal[defaultInternal.length - 1] : p1Raw;
+  const bends = normalizeConnectorRoutePoints(conn.routePoints);
+  const fromReferencePoint = bends[0] || p2Raw;
+  const toReferencePoint = bends[bends.length - 1] || p1Raw;
   const fromAnchor = getConnectorEndpointSide(conn.from, fromNode, fromReferencePoint, routeStyle);
   const toAnchor = getConnectorEndpointSide(conn.to, toNode, toReferencePoint, routeStyle);
   if (fromNode) {
@@ -14449,6 +14446,10 @@ function getConnectorPathState(conn) {
         internal = [{x: p1.x, y}, {x: p2.x, y}];
       }
     } else if (["n", "s", "e", "w"].includes(fromAnchor) && ["n", "s", "e", "w"].includes(toAnchor)
+      && start.x * end.x + start.y * end.y === -1 && dx * start.x + dy * start.y > 0) {
+      // Facing ports share a middle lane. It shrinks to zero as the shapes align.
+      internal = buildDefaultConnectorRoutePoints(p1, p2, start.x ? "orthogonal-horizontal" : "orthogonal-vertical");
+    } else if (["n", "s", "e", "w"].includes(fromAnchor) && ["n", "s", "e", "w"].includes(toAnchor)
       && start.x * end.x + start.y * end.y === 0) {
       // Solve both port directions together. A single corner works when both
       // ports face it; otherwise two editable lanes give exactly three bends.
@@ -14468,6 +14469,7 @@ function getConnectorPathState(conn) {
     }
     points = [p1, ...internal, p2];
   }
+  points = normalizeConnectorRoutePoints(points, 0);
   points = alignOrthogonalEndpoint(points, renderPoints.fromAnchor);
   points = alignOrthogonalEndpoint(points.slice().reverse(), renderPoints.toAnchor).reverse();
   points = normalizeConnectorRoutePoints(points, 0);
