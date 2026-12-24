@@ -91,3 +91,25 @@ for (const routeStyle of ['orthogonal-horizontal', 'orthogonal-vertical']) {
   const {points} = context.getConnectorPathState(conn);
   assert.deepEqual(Array.from(points,p=>[p.x,p.y]), [[420,80],[444,80],[444,240],[180,240],[180,400]]);
 }
+
+// Move the target through alignment between two facing ports. Each intermediate
+// path must stay inside the rectangle between the endpoints, even at subpixel offsets.
+for (const [fromSide,toSide,vx,vy] of [['s','n',0,1],['n','s',0,-1],['e','w',1,0],['w','e',-1,0]]) {
+  for (const routeStyle of ['orthogonal-horizontal','orthogonal-vertical']) {
+    const from = {anchor:fromSide,point:{x:200,y:200}};
+    for (const offset of [24,1,0.2,0,-0.2,-1,-24]) {
+      const to = {anchor:toSide,point:{x:200+vx*160+vy*offset,y:200+vy*160+vx*offset}};
+      const {points} = context.getConnectorPathState({from,to,routeStyle});
+      assert.equal(points.length,offset===0?2:4);
+      const length = points.slice(1).reduce((sum,p,i)=>sum+Math.hypot(p.x-points[i].x,p.y-points[i].y),0);
+      assert.ok(Math.abs(length-(160+Math.abs(offset)))<0.00001);
+    }
+  }
+}
+for (const offset of [2,0.2,0,-0.2,-2]) {
+  const block=(x,y)=>({anchor:'c',point:{x,y},node:{left:x-30,top:y-16,width:60,height:32}});
+  const path=context.getConnectorPathState({from:block(200,100),to:block(200+offset,390),routeStyle:'orthogonal-horizontal'});
+  assert.equal(path.points.length,offset===0?2:4);
+  assert.equal(path.p1.x,200);
+  assert.equal(path.p2.x,200+offset);
+}
