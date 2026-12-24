@@ -231,6 +231,28 @@ class SafeCollabSaveTests(unittest.TestCase):
         self.assertEqual(body.get("editLock", {}).get("sessionId"), "sess-a")
         self.assertEqual(body.get("editLock", {}).get("name"), "Collab A")
 
+    def test_resume_own_and_partial_save(self):
+        doc = self.client.post("/api/docs", json={"name": "Move", "layout": self._blank_layout()}).get_json()["document"]
+        url = "/api/docs/" + doc["id"]
+        self._acquire_edit(doc["id"], "old")
+        resume = {"sessionId": "new", "mode": "edit", "resumeOwn": True}
+        self.assertTrue(self.client.post(url + "/presence", json=resume).get_json()["lockAcquired"])
+        old = dict(resume, sessionId="old", heartbeat=True)
+        self.assertFalse(self.client.post(url + "/presence", json=old).get_json()["lockAcquired"])
+        save = {"documentId": doc["id"], "baseUpdatedAt": doc["updatedAt"], "sessionId": "new",
+                "changes": [{"path": ["sheets", 0, "layout", "shapes", 0, "x"], "value": 55}]}
+        result = self.client.post("/api/layout", json=save)
+        self.assertEqual(result.status_code, 200, result.get_data(as_text=True))
+        self.assertEqual(self.client.post("/api/layout", json=save).status_code, 409)
+        expected = self._blank_layout()
+        expected["sheets"][0]["layout"]["shapes"][0]["x"] = 55
+        self.assertEqual(self.client.get(url).get_json()["document"]["layout"], expected)
+        conn = self.srv._db()
+        events = conn.execute("SELECT event,context FROM document_activity WHERE document_id=? ORDER BY id", (doc["id"],)).fetchall()
+        conn.close()
+        self.assertIn("resume", [r["event"] for r in events])
+        self.assertIn("shape_1", events[-1]["context"])
+
     def test_view_mode_does_not_hold_lock(self):
         create = self.client.post("/api/docs", json={"name": "View Only", "layout": self._blank_layout()})
         self.assertEqual(create.status_code, 200, create.get_data(as_text=True))

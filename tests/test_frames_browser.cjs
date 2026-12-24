@@ -136,6 +136,77 @@ with tempfile.TemporaryDirectory() as tmp:
     await dragOver('[data-shape-id="underlay"]', 'frame', true);
     await dragOver('[data-shape-id="underlay"]', { kind: 'rect', variant: 'rectangle' }, true);
     assert.equal(await page.locator('.shape').count(), before + 3, 'Esc cancels in-progress drawing');
+    const points = await page.evaluate(() => {
+      clearSelection();
+      desktop.querySelectorAll('.shape').forEach(node => node.remove());
+      const origin = getDesktopPoint(400, 350);
+      const at = (x, y) => ({ left: (origin.x + x) + 'px', top: (origin.y + y) + 'px' });
+      const object = createShapeRectangle({ id: 'overlap-object', ...at(100, 90), width: '80px', height: '50px' }, false);
+      const lower = createShapeFrame({ id: 'lower', ...at(60, 60), width: '300px', height: '220px', collectChildren: false }, false);
+      const upper = createShapeFrame({ id: 'upper', ...at(0, 0), width: '410px', height: '300px', fillEnabled: true, collectChildren: false }, false);
+      clearSelection();
+      [object, lower, upper].forEach((node, i) => { node.style.zIndex = String(10 + i); });
+      const point = (node, x, y) => {
+        const box = node.getBoundingClientRect();
+        return [box.left + box.width * x, box.top + box.height * y];
+      };
+      return {
+        object: point(object, .5, .5), edge: point(lower, 0, .6),
+        title: point(lower.querySelector('.frame-name'), .5, .5),
+        blank: point(upper, .9, .88)
+      };
+    });
+    for (const [location, expected] of [['edge', 'lower'], ['object', 'overlap-object'], ['title', 'lower'], ['blank', null]]) {
+      await page.mouse.click(...points[location]);
+      assert.equal(await page.evaluate(() => selectedShape?.dataset.shapeId ?? null), expected, location);
+    }
+    await page.mouse.dblclick(...points.title);
+    assert.equal(await page.locator('[data-shape-id="lower"] .frame-name-input').count(), 1);
+    const lower = page.locator('[data-shape-id="lower"]');
+    const position = locator => locator.evaluate(node => [parseFloat(node.style.left), parseFloat(node.style.top)]);
+    const beforeTyping = await position(lower);
+    await page.keyboard.press('ArrowLeft');
+    assert.deepEqual(await position(lower), beforeTyping);
+    await page.keyboard.press('Enter');
+    await page.evaluate(() => {
+      clearSelection();
+      createShapeRectangle({ id: 'key-a', left: '100px', top: '100px' }, false);
+      selectShape(createShapeRectangle({ id: 'key-b', left: '350px', top: '125px' }, false));
+    });
+    const first = page.locator('[data-shape-id="key-a"]');
+    const second = page.locator('[data-shape-id="key-b"]');
+    await page.keyboard.press('ArrowRight');
+    assert.deepEqual(await position(second), [351, 125]);
+    assert.deepEqual(await position(first), [100, 100]);
+    await page.evaluate(() => {
+      clearSelection();
+      toggleMultiSelection(getShapeById('key-a'));
+      toggleMultiSelection(getShapeById('key-b'));
+    });
+    await page.keyboard.press('Shift+ArrowUp');
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('ArrowDown');
+    assert.deepEqual(await position(first), [99, 91]);
+    assert.deepEqual(await position(second), [350, 116]);
+    await page.evaluate(async () => {
+      await flushPersistDocument();
+    });
+    await page.waitForFunction(() => !documentSaveQueue.isBusy(documentSaveKey()));
+    await page.evaluate(() => reloadCurrentDocumentFromServer({ quiet: true }));
+    assert.deepEqual(await position(first), [99, 91]);
+    assert.deepEqual(await position(second), [350, 116]);
+    await page.evaluate(async () => {
+      await requestDocumentEditMode();
+      selectShape(getShapeById('key-a'));
+      await persistCurrentDocument();
+    });
+    const nextSave = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/api/layout'));
+    await page.keyboard.press('ArrowRight');
+    await page.evaluate(() => persistCurrentDocument());
+    const body = (await nextSave).postDataJSON();
+    assert.equal(body.layout, undefined);
+    assert.deepEqual(body.changes.map(change => change.path.at(-1)), ['left']);
+    assert.equal(parseFloat(body.changes[0].value), 100);
     assert.deepEqual(pageErrors, []);
     console.log('Frame typing, formatting reload, drawing over objects, and Esc: passed (WebKit)');
   } finally {

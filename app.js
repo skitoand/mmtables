@@ -562,15 +562,19 @@ let documentSaveNoticeKey = null;
 let documentRecoveryPendingKey = null;
 let documentRecoveryCopyPending = false;
 const documentDirtyKeys = new Set();
+let confirmedLayout = null;
 const documentSaveQueue = DocumentSave.createQueue({
   send: async (job, base) => {
     const sameEditor = () => documentSaveAccount() === job.account &&
       currentDocumentId === job.docId && presenceSessionId === job.sessionId;
     if (!sameEditor()) throw new Error("save_editor_changed");
+    const previous = confirmedLayout;
+    const changes = previous?.key === job.key && previous.version === base
+      ? DocumentSave.layoutChanges(previous.layout, job.layout) : null;
     const send = () => fetchJson("/api/layout", {
       method: "POST", headers: {"Content-Type": "application/json"}, silent: true,
       signal: job.transferSignal,
-      body: JSON.stringify({layout: job.layout, documentId: job.docId,
+      body: JSON.stringify({...(changes ? {changes} : {layout: job.layout}), documentId: job.docId,
         baseUpdatedAt: base, sessionId: job.sessionId, transferRequestId: job.transferRequestId})
     });
     try { return await send(); }
@@ -592,6 +596,7 @@ const documentSaveQueue = DocumentSave.createQueue({
     const clean = documentDrafts.acknowledge(job.key, job.layout, base, result.updatedAt);
     if (documentSaveKey() === job.key) {
       currentDocumentUpdatedAt = String(result.updatedAt);
+      confirmedLayout = {key: job.key, version: currentDocumentUpdatedAt, layout: job.layout};
       flushCurrentSheetLayout();
       const sameCanvas = DocumentSave.layoutsEqual(buildDocumentLayoutPayload(), job.layout);
       if (clean && sameCanvas) { documentDirtyKeys.delete(job.key); clearDocumentSaveNotice(job.key); }
@@ -1929,6 +1934,12 @@ function syncShapeParamHandle(node) {
   }
 }
 function renderShapeVisual(node) {
+  if (isFrameShape(node)) {
+    const halfBorder = (parseFloat(node.style.borderWidth) || 0) / 2;
+    node.style.setProperty("--frame-half-border", `${halfBorder}px`);
+    node.style.setProperty("--frame-hit-radius", `${Math.max(0, (parseFloat(node.style.borderRadius) || 0) - halfBorder)}px`);
+    return;
+  }
   if (!node || node.dataset.shapeType !== "shape-rect") return;
   const variant = normalizeShapeVariant(node.dataset.shapeVariant);
   node.dataset.shapeVariant = variant;
@@ -4550,7 +4561,18 @@ function notifyApiError(err, fallback = "Не удалось выполнить 
   showHint(message, "error", 2800);
 }
 
+const auditPageId = crypto.randomUUID?.() || Math.random().toString(36).slice(2);
 async function fetchJson(url, opts = {}) {
+  if (typeof url === "string" && url.startsWith("/api/")) {
+    const headers = new Headers(opts.headers);
+    headers.set("X-Workspace-Page", auditPageId);
+    headers.set("X-Workspace-Session", ensurePresenceSessionId());
+    headers.set("X-Workspace-Sheet", String(currentSheetId || ""));
+    if (window.parent !== window && document.referrer) {
+      try { headers.set("X-Workspace-Parent", new URL(document.referrer).hostname); } catch {}
+    }
+    opts = {...opts, headers};
+  }
   const res = await fetch(url, opts);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -4609,7 +4631,7 @@ async function loadCurrentDocument(opts = {}) {
     currentDocumentId = data.documentId || currentDocumentId;
     currentDocumentName = data.documentName || currentDocumentName;
     currentDocumentRole = data.documentRole || currentDocumentRole;
-    noteDocumentUpdatedAt(data.updatedAt);
+    noteDocumentUpdatedAt(data.updatedAt, data.layout);
     syncCurrentDocumentTitle();
     updateCurrentDocumentCapabilities();
     const loaded = applyDocumentLayout(data.layout || createBlankDocumentLayout(), parseAppRoute().sheetId);
@@ -4804,7 +4826,7 @@ async function discardAndViewDocument() {
     currentDocumentName = latest.name;
     currentDocumentRole = latest.role;
     syncCurrentDocumentTitle();
-    noteDocumentUpdatedAt(latest.updatedAt);
+    noteDocumentUpdatedAt(latest.updatedAt, latest.layout);
     documentDirtyKeys.delete(key);
     if (documentRecoveryPendingKey === key) documentRecoveryPendingKey = null;
     documentDrafts.remove(key);
@@ -4892,9 +4914,10 @@ function showDocumentSaveNotice(reason) {
   host.append(actions); document.body.append(host);
 }
 
-function noteDocumentUpdatedAt(value) {
+function noteDocumentUpdatedAt(value, layout) {
   const next = value == null || value === "" ? null : String(value);
   currentDocumentUpdatedAt = next;
+  confirmedLayout = layout ? {key: documentSaveKey(), version: next, layout} : null;
   if (currentUser && currentDocumentId) documentSaveQueue.setVersion(documentSaveKey(), next);
   return currentDocumentUpdatedAt;
 }
@@ -5194,7 +5217,7 @@ async function beatDocumentPresence(heartbeat = false) {
       fetchJson(`/api/docs/${encodeURIComponent(docId)}/presence`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId: sid, mode: waitingForEdit ? "wait" : requested, requestId: waitingForEdit?.id, heartbeat }),
+        body: JSON.stringify({ sessionId: sid, mode: waitingForEdit ? "wait" : requested, requestId: waitingForEdit?.id, resumeOwn: !editLockOwned && !heartbeat, heartbeat }),
         silent: true
       }) : null);
     // Ignore a response from a document/mode/account we have already left.
@@ -5365,13 +5388,13 @@ async function reloadCurrentDocumentFromServer({ quiet = false } = {}) {
   const keepMode = documentOpenMode === "edit" ? "edit" : "view";
   await documentSaveQueue.idle();
   if (currentDocumentId !== docId) return false;
-  const data = await fetchJson(`/api/docs/${encodeURIComponent(docId)}/activate`, { method: "POST" });
+  const data = await fetchJson(`/api/docs/${encodeURIComponent(docId)}/activate`, { method: "POST", headers: {"X-Workspace-Load": "refresh"} });
   if (currentDocumentId !== docId) return false;
   const nextId = data.document?.id || data.activeDocumentId || docId;
   currentDocumentId = nextId;
   currentDocumentName = data.activeDocumentName || data.document?.name || currentDocumentName;
   currentDocumentRole = data.activeDocumentRole || data.document?.role || currentDocumentRole;
-  noteDocumentUpdatedAt(data.document?.updatedAt || data.updatedAt);
+  noteDocumentUpdatedAt(data.document?.updatedAt || data.updatedAt, data.document?.layout);
   syncCurrentDocumentTitle();
   updateCurrentDocumentCapabilities();
   if (data.document && data.document.layout) {
@@ -5460,7 +5483,7 @@ async function createDocumentRecord(name, mode = "new", opts = {}) {
     currentDocumentId = data.activeDocumentId || data.document?.id || currentDocumentId;
     currentDocumentName = data.document?.name || safeName;
     currentDocumentRole = data.activeDocumentRole || data.document?.role || "owner";
-    noteDocumentUpdatedAt(data.document?.updatedAt || data.updatedAt);
+    noteDocumentUpdatedAt(data.document?.updatedAt || data.updatedAt, data.document?.layout);
     documentOpenMode = "edit";
     editLockOwned = false;
     editLockHolder = null;
@@ -5548,7 +5571,7 @@ async function openDocumentById(docId, opts = {}) {
     currentDocumentId = nextId;
     currentDocumentName = data.activeDocumentName || currentDocumentName;
     currentDocumentRole = data.activeDocumentRole || currentDocumentRole;
-    noteDocumentUpdatedAt(data.document?.updatedAt || data.updatedAt);
+    noteDocumentUpdatedAt(data.document?.updatedAt || data.updatedAt, data.document?.layout);
     documentOpenMode = openMode;
     editLockOwned = false;
     editLockHolder = null;
@@ -5641,7 +5664,7 @@ async function activateDocumentRecord(docId, opts = {}) {
     currentDocumentId = nextId;
     currentDocumentName = data.activeDocumentName || currentDocumentName;
     currentDocumentRole = data.activeDocumentRole || currentDocumentRole;
-    noteDocumentUpdatedAt(data.document?.updatedAt || data.updatedAt);
+    noteDocumentUpdatedAt(data.document?.updatedAt || data.updatedAt, data.document?.layout);
     documentOpenMode = openMode;
     editLockOwned = false;
     editLockHolder = null;
@@ -11945,6 +11968,45 @@ async function resolveDocumentTitle(url) {
   } catch { return null; }
 }
 
+function nudgeSelection(dx, dy) {
+  let targets = getMultiSelectedNodes();
+  if (!targets.length) {
+    if (selectedShape) targets = [selectedShape];
+    else if (selectedGroupId) targets = getGroupMembers(selectedGroupId);
+    else if (selectedWindow) targets = [selectedWindow];
+  }
+  if (!targets.length) return false;
+
+  const moved = new Set(targets);
+  for (const node of targets) {
+    if (isFrameShape(node)) {
+      for (const child of getFrameDescendants(node.dataset.shapeId)) moved.add(child);
+    }
+  }
+  if (moved.size > 1 || multiSelectedConnectorIds.size) {
+    const ids = new Set(Array.from(moved, node => node.dataset.connId || node.dataset.shapeId));
+    if (selectedGroupId) ids.add(getGroupConnId(selectedGroupId));
+    applyDraggedConnectorEntries(buildDraggedConnectorEntries(ids, multiSelectedConnectorIds), dx, dy);
+  }
+  for (const node of moved) {
+    const box = getElementLogicalBox(node);
+    setNodePosition(node, box.left + dx, box.top + dy);
+    layoutConnectorPoints(node);
+  }
+  for (const node of targets) {
+    markBpTaskManualPosition(node);
+    if (isFrameShape(node)) updateFrameMembership(node);
+    updateShapeFrameMembershipAfterMove(node);
+  }
+  if (selectedGroupId) updateGroupSelectionBox();
+  updateDesktopExtent();
+  renderConnectors();
+  syncAllLiftedControlsPositions();
+  scheduleSyncFormatPanel();
+  saveLayout();
+  return true;
+}
+
 function createBulkSelectionDrag(node, event) {
   if (!node || !event) return null;
   const groupId = getShapeGroupId(node);
@@ -12070,7 +12132,7 @@ function attachDrag(node, handle, opts = {}) {
     if (event.target.closest(".h") || event.target.closest(".shape-line-handle") || event.target.closest(".shape-param-handle") || event.target.closest(".resize-handle") || event.target.closest(".image-crop-frame") || event.target.closest(".image-crop-handle")) return;
     if (isImageCropTarget(node) && event.target.closest(".shape-image-ghost, .shape-image-stage")) return;
     if (event.target.closest(".conn-arrow, .conn-plus, .conn-point")) return;
-    if (event.target.closest(".bp-process-section-toggle")) return;
+    if (event.target.closest(".bp-process-section-toggle, .frame-name")) return;
     if (event.target.closest(".bp-task-title, .bp-task-toggle, .bp-task-field")) return;
     if (event.target.closest(".bp-automation-title, .bp-automation-toggle, .bp-automation-field, .bp-automation-tool-row")) return;
     if (event.target.closest(".bitrix-kpi-value, .bitrix-kpi-label, .bitrix-kpi-actions, .bitrix-kpi-status")) return;
@@ -18639,12 +18701,21 @@ function createShapeFrame(opts = {}, doSave = true) {
   node.dataset.frameName = String(opts.frameName || "").trim() || getDefaultFrameName();
   const label = document.createElement("div");
   label.className = "frame-name";
-  label.addEventListener("pointerdown", (e) => e.stopPropagation());
+  label.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("input")) e.stopPropagation();
+  });
   label.addEventListener("dblclick", (e) => {
     e.stopPropagation();
     beginFrameNameEdit(node);
   });
-  node.appendChild(label);
+  const outline = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  outline.setAttribute("class", "frame-hit-outline");
+  outline.setAttribute("aria-hidden", "true");
+  const rect = document.createElementNS(outline.namespaceURI, "rect");
+  rect.setAttribute("width", "100%");
+  rect.setAttribute("height", "100%");
+  outline.appendChild(rect);
+  node.append(outline, label);
   applyStyleDataToShape(node, { ...BUILTIN_DEFAULT_STYLES["shape-frame"], ...opts });
   syncFrameNameLabel(node);
   addShapeHandles(node, false, { minWidth: FRAME_MIN_SIZE, minHeight: FRAME_MIN_SIZE });
@@ -25334,6 +25405,16 @@ document.addEventListener("keydown", (e) => {
     window.DrawTools.deactivateAll();
     showHint("Инструмент рисования/лазера выключен", "warning", 1400);
     return;
+  }
+  if (e.key.startsWith("Arrow") && !e.defaultPrevented && !typing && !tableCellMode && editable
+      && !mod && !e.altKey && !document.querySelector(".modal:not(.hidden)")) {
+    const step = e.shiftKey ? 10 : 1;
+    const dx = e.key === "ArrowRight" ? step : e.key === "ArrowLeft" ? -step : 0;
+    const dy = e.key === "ArrowDown" ? step : e.key === "ArrowUp" ? -step : 0;
+    if ((dx || dy) && nudgeSelection(dx, dy)) {
+      e.preventDefault();
+      return;
+    }
   }
   if (!typing && !tableCellMode && mod && key === "c") {
     if (!editable) return;
