@@ -24862,7 +24862,10 @@ safeOn(fpDistributeH, "click", () => {
 safeOn(fpDistributeV, "click", () => {
   if (!distributeObjectSelection("vertical")) showFeatureHint("Вертикальное распределение");
 });
-safeOn(fpGroup, "click", () => showFeatureHint("Группировка"));
+safeOn(fpGroup, "click", () => {
+  if (!canEditCurrentDocument()) return;
+  if (!createGroupFromSelection()) showHint("Выделите минимум две фигуры для группировки.", "warning", 2500);
+});
 safeOn(fpLock, "click", () => showFeatureHint("Блокировка"));
 safeOn(fpMindMapLayoutBtn, "click", (event) => {
   event.preventDefault();
