@@ -32,5 +32,26 @@ require('./workspace_browser.cjs')(async ({context, base}) => {
   assert.ok(Math.abs(r.x+r.width/2-340)<4 && Math.abs(r.y+r.height/2-460)<4,JSON.stringify(r));
   await page.evaluate(async()=>{await persistCurrentDocument(); await reloadCurrentDocumentFromServer({quiet:true});});
   await image.waitFor();
+  const images=page.locator('.shape-image');
+  const initial=await images.count();
+  for (const modifier of ['metaKey','ctrlKey',null]) {
+    const handled=await page.evaluate(modifier=>{
+      if(modifier) {
+        const key=new KeyboardEvent('keydown',{key:'v',[modifier]:true,bubbles:true,cancelable:true});
+        if(!desktop.dispatchEvent(key)) throw Error('Shortcut canceled before native paste');
+      }
+      const dt=new DataTransfer();
+      const png=document.createElement('canvas').toDataURL().split(',')[1];
+      dt.items.add(new File([Uint8Array.from(atob(png),c=>c.charCodeAt(0))],'copied.png',{type:'image/png'}));
+      // A browser can offer HTML and pixels for the same copied image.
+      dt.setData('text/html','<img alt="copied image">');
+      return !desktop.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:dt}));
+    },modifier);
+    assert.ok(handled);
+    await page.waitForFunction(count=>document.querySelectorAll('.shape-image').length===count,
+      initial+['metaKey','ctrlKey',null].indexOf(modifier)+1);
+  }
+  await page.evaluate(async()=>{await persistCurrentDocument(); await reloadCurrentDocumentFromServer({quiet:true});});
+  assert.equal(await images.count(),initial+3);
   console.log('Paste at 200% with negative source coordinates and stale pointer, image drop position and persistence passed.');
 }).catch(e=>{console.error(e);process.exitCode=1;});

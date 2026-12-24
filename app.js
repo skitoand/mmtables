@@ -311,7 +311,6 @@ let pendingGroupMemberSelect = null;
 let contextMenuEl = null;
 let contextMenuCloseTimer = null;
 let shapeClipboard = null;
-let shapeClipboardPasteHandledUntil = 0;
 let pendingImageSpawnPoint = null;
 let lastDesktopPointer = null;
 let tableCellClipboard = null;
@@ -11736,11 +11735,14 @@ function getImageNaturalSize(dataUrl) {
 }
 
 function getClipboardImageBlob(dataTransfer) {
-  if (!dataTransfer || !dataTransfer.items) return null;
-  for (const item of dataTransfer.items) {
-    if (item.kind === "file" && String(item.type || "").startsWith("image/")) {
-      const blob = item.getAsFile();
-      if (blob) return blob;
+  if (!dataTransfer) return null;
+  for (const file of Array.from(dataTransfer.files || [])) {
+    if (file.type.startsWith("image/")) return file;
+  }
+  for (const item of Array.from(dataTransfer.items || [])) {
+    if (item.kind === "file" && item.type.startsWith("image/")) {
+      const file = item.getAsFile();
+      if (file) return file;
     }
   }
   return null;
@@ -13450,24 +13452,6 @@ async function writeShapeClipboardToSystem(payload) {
   }
 }
 
-async function readShapeClipboardFromSystem() {
-  if (!navigator.clipboard?.readText) return null;
-  try {
-    const text = await navigator.clipboard.readText();
-    return parseShapeClipboardText(text);
-  } catch {
-    return null;
-  }
-}
-
-function markShapeClipboardPasteHandled() {
-  shapeClipboardPasteHandledUntil = Date.now() + 300;
-}
-
-function wasShapeClipboardPasteHandledRecently() {
-  return Date.now() < shapeClipboardPasteHandledUntil;
-}
-
 function createShapeFromData(shapeData, offsetX = 0, offsetY = 0, opts = {}) {
   if (!shapeData) return null;
   const copy = cloneStyleData(shapeData) || {};
@@ -13571,13 +13555,6 @@ function createConnectorFromClipboardData(connectorData, maps, offsetX = 0, offs
   return connector;
 }
 
-function copySelectedShapes() {
-  const snap = snapshotSelectedShapesForClipboard();
-  if (!snap) return false;
-  shapeClipboard = snap;
-  void writeShapeClipboardToSystem(snap);
-  return true;
-}
 
 // Choose a visible canvas region even when the floating inspector covers its center.
 function getVisibleInsertPoint(point = null, width = 0, height = 0) {
@@ -13746,39 +13723,6 @@ function pasteShapeClipboard(offsetX = 24, offsetY = 24, sourcePayload = null) {
   } finally {
     historyLock = false;
   }
-}
-
-async function pasteShapeClipboardFromSystemOrMemory(mode = "cursor") {
-  const systemPayload = await readShapeClipboardFromSystem();
-  const payload = normalizeShapeClipboardPayload(systemPayload || shapeClipboard);
-  if (!payload) return false;
-  const { offsetX, offsetY } = resolveClipboardPasteOffset(payload, mode);
-  if (systemPayload) shapeClipboard = systemPayload;
-  return pasteShapeClipboard(offsetX, offsetY, systemPayload || shapeClipboard);
-}
-
-async function pasteImageFromSystemClipboard(point = null) {
-  if (!navigator.clipboard?.read) return false;
-  try {
-    const items = await navigator.clipboard.read();
-    for (const item of items) {
-      const imageType = item.types.find((type) => String(type).startsWith("image/"));
-      if (!imageType) continue;
-      const blob = await item.getType(imageType);
-      if (!blob || !String(blob.type || "").startsWith("image/")) continue;
-      const spawn = point || getVisibleInsertPoint(lastDesktopPointer);
-      await insertImageFromBlob(blob, spawn);
-      return true;
-    }
-  } catch {}
-  return false;
-}
-
-async function pasteFromClipboardKeyboard() {
-  if (!canEditCurrentDocument()) return false;
-  if (await pasteImageFromSystemClipboard()) return true;
-  markShapeClipboardPasteHandled();
-  return pasteShapeClipboardFromSystemOrMemory("cursor");
 }
 
 function duplicateSelectedShapes() {
@@ -25507,29 +25451,14 @@ document.addEventListener("keydown", (e) => {
       return;
     }
   }
-  if (!typing && !tableCellMode && mod && key === "c") {
-    if (!editable) return;
-    if (copySelectedShapes()) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-    }
-    return;
-  }
+  // Let the browser supply clipboard data in the trusted copy/paste events.
+  if (!typing && !tableCellMode && mod && (key === "c" || key === "v")) return;
   if (!typing && !tableCellMode && mod && key === "d") {
     if (!editable) return;
     if (duplicateSelectedShapes()) {
       e.preventDefault();
       return;
     }
-  }
-  if (!typing && !tableCellMode && mod && key === "v") {
-    if (!editable) return;
-    e.preventDefault();
-    e.stopPropagation();
-    if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-    void pasteFromClipboardKeyboard();
-    return;
   }
   if (tableCellMode) {
     const sel = selectedShape.__tableApi.getSelection();
@@ -25782,35 +25711,16 @@ document.addEventListener("paste", (e) => {
   const target = e.target;
   const typing = !!(target && (target.closest("input, textarea, select") || target.isContentEditable));
   const tableCellMode = !!(!typing && selectedShape && selectedShape.dataset.shapeType === "shape-table" && selectedShape.__tableSelectionScope === "cells" && selectedShape.__tableApi);
-  if (typing || tableCellMode) return;
-  const imageBlob = getClipboardImageBlob(e.clipboardData);
-  if (imageBlob && canEditCurrentDocument()) {
-    e.preventDefault();
-    e.stopPropagation();
-    if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-    const point = Number.isFinite(e.clientX) && Number.isFinite(e.clientY)
-      ? getDesktopPoint(e.clientX, e.clientY)
-      : (getVisibleInsertPoint(lastDesktopPointer));
-    void insertImageFromBlob(imageBlob, point);
-    return;
-  }
-  if (wasShapeClipboardPasteHandledRecently()) return;
-  let payload = parseShapeClipboardDataTransfer(e.clipboardData);
-  if (!payload && e.clipboardData) {
-    payload = parseShapeClipboardText(e.clipboardData.getData("text/plain") || "");
-  }
-  if (!payload) {
-    if (!canEditCurrentDocument()) return;
-    void readShapeClipboardFromSystem().then((systemPayload) => {
-      if (!systemPayload || wasShapeClipboardPasteHandledRecently()) return;
-      pasteShapeClipboardAtClient(systemPayload, e.clientX, e.clientY);
-    });
-    return;
-  }
+  if (typing || tableCellMode || !canEditCurrentDocument()) return;
+  const data = e.clipboardData;
+  const image = getClipboardImageBlob(data);
+  const payload = image ? null : parseShapeClipboardDataTransfer(data);
+  const shapes = payload || (!data?.types.length ? shapeClipboard : null);
+  if (!image && !shapes) return;
   e.preventDefault();
-  e.stopPropagation();
-  if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-  pasteShapeClipboardAtClient(payload, e.clientX, e.clientY);
+  e.stopImmediatePropagation();
+  if (image) void insertImageFromBlob(image, getVisibleInsertPoint(lastDesktopPointer));
+  else pasteShapeClipboardAtClient(shapes);
 }, true);
 
 document.addEventListener("copy", (e) => {
