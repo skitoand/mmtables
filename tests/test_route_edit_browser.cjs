@@ -86,7 +86,7 @@ require('./workspace_browser.cjs')(async ({context, base}) => {
   assert.deepEqual(await stairs(),merged);
   await page.evaluate(() => {
     const p=getDesktopPoint(330,330);
-    for(const [id,x,y] of [['above',0,0],['below',2,130]]) {
+    for(const [id,x,y] of [['above',0,0],['below',4,130]]) {
       const node=createShapeRectangle({id,left:Math.round(p.x+x)+'px',top:Math.round(p.y+y)+'px',width:'90px',height:'45px'},false);
       if(id==='below') selectShape(node);
     }
@@ -95,11 +95,11 @@ require('./workspace_browser.cjs')(async ({context, base}) => {
     renderConnectors();
   });
   const facing=()=>page.evaluate(()=>getConnectorPathState(connectors.find(c=>c.id==='facing')).points);
-  for(const delta of [2,1,0,-1]) {
+  for(const delta of [4,3,2,1,0,-1,-2]) {
     const pts=await facing();
-    assert.equal(pts.at(-1).x-pts[0].x,delta);
-    assert.equal(pts.length,delta===0?2:4);
-    if(delta!==-1) await page.keyboard.press('ArrowLeft');
+    assert.equal(pts.at(-1).x-pts[0].x,delta>3?delta:0);
+    assert.equal(pts.length,delta<=3?2:4);
+    if(delta!==-2) await page.keyboard.press('ArrowLeft');
   }
   await page.keyboard.press('ArrowRight');
   await page.evaluate(async()=>{await persistCurrentDocument(); await reloadCurrentDocumentFromServer({quiet:true});});
