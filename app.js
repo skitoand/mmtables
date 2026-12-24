@@ -14287,22 +14287,24 @@ function pointsEqual(a, b) {
   return Math.abs((a?.x ?? 0) - (b?.x ?? 0)) < 0.5 && Math.abs((a?.y ?? 0) - (b?.y ?? 0)) < 0.5;
 }
 
-function normalizeConnectorRoutePoints(points) {
+function normalizeConnectorRoutePoints(points, tolerance = 0.5) {
   if (!Array.isArray(points)) return [];
+  const aligned = (a, b) => a === b || Math.abs(a - b) < tolerance;
   const normalized = [];
   points.forEach((point) => {
     const x = Number(point?.x);
     const y = Number(point?.y);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     const nextPoint = { x, y };
-    if (!normalized.length || !pointsEqual(normalized[normalized.length - 1], nextPoint)) normalized.push(nextPoint);
+    const last = normalized[normalized.length - 1];
+    if (!last || !aligned(last.x, x) || !aligned(last.y, y)) normalized.push(nextPoint);
   });
   for (let i = normalized.length - 2; i > 0; i -= 1) {
     const prev = normalized[i - 1];
     const current = normalized[i];
     const next = normalized[i + 1];
-    if ((Math.abs(prev.x - current.x) < 0.5 && Math.abs(current.x - next.x) < 0.5)
-      || (Math.abs(prev.y - current.y) < 0.5 && Math.abs(current.y - next.y) < 0.5)) {
+    if ((aligned(prev.x, current.x) && aligned(current.x, next.x))
+      || (aligned(prev.y, current.y) && aligned(current.y, next.y))) {
       normalized.splice(i, 1);
     }
   }
@@ -14375,10 +14377,12 @@ function getConnectorPathState(conn) {
   // Old mindmap links used a single L-bend that approached children vertically.
   if (conn.mindMap && internal.length === 1) internal.length = 0;
   if (internal.length === 1) {
-    if (routeStyle === "orthogonal-vertical") {
+    const bend = internal[0];
+    const alreadyAligned = (bend.x === p1.x && bend.y === p2.y) || (bend.y === p1.y && bend.x === p2.x);
+    if (!alreadyAligned && routeStyle === "orthogonal-vertical") {
       internal[0].x = p1.x;
       internal[0].y = p2.y;
-    } else {
+    } else if (!alreadyAligned) {
       internal[0].x = p2.x;
       internal[0].y = p1.y;
     }
@@ -14413,9 +14417,20 @@ function getConnectorPathState(conn) {
         internal = [{x: p1.x, y}, {x: p2.x, y}];
       }
     } else if (["n", "s", "e", "w"].includes(fromAnchor) && ["n", "s", "e", "w"].includes(toAnchor)
-      && start.x * end.x + start.y * end.y === 0
-      && start.x * dx + start.y * dy > 0 && end.x * dx + end.y * dy < 0) {
-      internal = [start.x ? { x: p2.x, y: p1.y } : { x: p1.x, y: p2.y }];
+      && start.x * end.x + start.y * end.y === 0) {
+      // Solve both port directions together. A single corner works when both
+      // ports face it; otherwise two editable lanes give exactly three bends.
+      const forward = start.x * dx + start.y * dy;
+      const approach = -end.x * dx - end.y * dy;
+      if (forward > 0 && approach > 0) {
+        internal = [start.x ? {x: p2.x, y: p1.y} : {x: p1.x, y: p2.y}];
+      } else {
+        const exit = forward > 0 ? forward / 2 : 24;
+        const entry = approach > 0 ? approach / 2 : 24;
+        const first = {x: p1.x + start.x * exit, y: p1.y + start.y * exit};
+        const last = {x: p2.x + end.x * entry, y: p2.y + end.y * entry};
+        internal = [first, start.x ? {x: first.x, y: last.y} : {x: last.x, y: first.y}, last];
+      }
     } else {
       internal = buildDefaultConnectorRoutePoints(p1, p2, routeStyle);
     }
@@ -14423,6 +14438,7 @@ function getConnectorPathState(conn) {
   }
   points = alignOrthogonalEndpoint(points, renderPoints.fromAnchor);
   points = alignOrthogonalEndpoint(points.slice().reverse(), renderPoints.toAnchor).reverse();
+  points = normalizeConnectorRoutePoints(points, 0);
   return { routeStyle, orthogonal: true, curved: false, points, p1, p2, p1Raw, p2Raw };
 }
 
@@ -14861,7 +14877,7 @@ function getConnectorSegments(points) {
   return segments;
 }
 
-function routePointsForSegmentDrag(points, index, offset) {
+function routePointsForSegmentDrag(points, index, offset, snapDistance) {
   const a = points[index], b = points[index + 1];
   const axis = a.x === b.x ? "x" : "y";
   const along = axis === "x" ? "y" : "x";
@@ -14872,11 +14888,23 @@ function routePointsForSegmentDrag(points, index, offset) {
     start[along] += stub;
     bends.push({...start});
   }
-  start[axis] += offset;
+  let lane = a[axis] + offset;
+  // Snap exactly before removing a zero-length step. A fractional remainder
+  // would otherwise turn the joined horizontal/vertical runs into a diagonal.
+  let nearest = snapDistance;
+  for (const neighbor of [points[index - 1], points[index + 2]]) {
+    if (!neighbor) continue;
+    const distance = Math.abs(neighbor[axis] - (a[axis] + offset));
+    if (distance <= nearest) {
+      lane = neighbor[axis];
+      nearest = distance;
+    }
+  }
+  start[axis] = lane;
   if (index === points.length - 2) end[along] -= stub;
-  bends.push(start, {...end, [axis]: end[axis] + offset});
+  bends.push(start, {...end, [axis]: lane});
   if (index === points.length - 2) bends.push(end);
-  return normalizeConnectorRoutePoints(bends.concat(points.slice(index + 2, -1)));
+  return normalizeConnectorRoutePoints([points[0], ...bends, ...points.slice(index + 2, -1), points[points.length - 1]], 0).slice(1, -1);
 }
 
 function startConnectorSegmentDrag(e, conn, points, index) {
@@ -14889,7 +14917,7 @@ function startConnectorSegmentDrag(e, conn, points, index) {
   const move = ev => {
     if (ev.pointerId !== e.pointerId) return;
     const offset = getDesktopPoint(ev.clientX, ev.clientY)[axis] - origin;
-    conn.routePoints = Math.abs(offset) < 0.5 ? original : routePointsForSegmentDrag(points, index, offset);
+    conn.routePoints = Math.abs(offset) < 0.5 ? original : routePointsForSegmentDrag(points, index, offset, 5 / getDesktopZoom());
     renderConnectors();
   };
   const finish = ev => {
@@ -23983,9 +24011,9 @@ function applyFormat(opts = {}) {
       if (nextColor != null) c.color = nextColor;
       if (nextWidth != null) c.width = nextWidth;
       if (nextLineStyle != null) c.lineStyle = nextLineStyle;
-      if (nextRoute != null) {
+      if (nextRoute != null && normalizeConnectorRouteStyle(c.routeStyle) !== nextRoute) {
         c.routeStyle = nextRoute;
-        if (!isOrthogonalRouteStyle(c.routeStyle)) c.routePoints = [];
+        c.routePoints = [];
       }
       if (nextOpacity != null) c.opacity = nextOpacity;
       if (nextShadow != null) c.shadow = nextShadow;

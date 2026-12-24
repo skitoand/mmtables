@@ -48,5 +48,41 @@ require('./workspace_browser.cjs')(async ({context, base}) => {
   assert.ok(adjusted.some((p,i)=>i && p.y===adjusted[i-1].y && Math.abs((p.y-original[0].y)*1.51-45)<2));
   await page.evaluate(async()=>{await persistCurrentDocument(); await reloadCurrentDocumentFromServer({quiet:true});});
   assert.deepEqual(await geometry(),adjusted);
+  // Reproduce the two adjacent horizontal runs on the reported 200% canvas.
+  const staircase = await page.evaluate(() => {
+    zoom=2; applyZoom();
+    const p=getDesktopPoint(420,420);
+    for(const [id,x,y] of [['upper',p.x,p.y],['lower',p.x-95,p.y+150]]) {
+      createShapeRectangle({id,left:x+'px',top:y+'px',width:'65px',height:'25px'},false);
+    }
+    const conn={id:'staircase',from:{nodeId:'upper',anchor:'e'},to:{nodeId:'lower',anchor:'n'},
+      routeStyle:'orthogonal-horizontal',gapStart:5,gapEnd:5};
+    connectors.push(conn);
+    const {p1,p2}=getConnectorPathState(conn);
+    conn.routePoints=[{x:p1.x+24,y:p1.y},{x:p1.x+24,y:p1.y+45},{x:p1.x-25,y:p1.y+45},
+      {x:p1.x-25,y:p1.y+95},{x:p2.x,y:p1.y+95}];
+    selectConnector(conn.id); renderConnectors();
+    return getConnectorPathState(conn).points;
+  });
+  const stairs=()=>page.evaluate(()=>getConnectorPathState(connectors.find(c=>c.id==='staircase')).points);
+  async function moveHandle(index,dx,dy) {
+    const rect=await page.locator('.segment[data-segment-index="'+index+'"]').boundingBox();
+    const x=rect.x+rect.width/2, y=rect.y+rect.height/2;
+    await page.mouse.move(x,y); await page.mouse.down();
+    await page.mouse.move(x+dx,y+dy,{steps:10}); await page.mouse.up();
+  }
+  for(const [index,dx] of [[1,-20],[3,30],[3,-12]]) {
+    const before=await stairs();
+    await moveHandle(index,dx,0);
+    const after=await stairs();
+    assert.equal(after.length,before.length);
+    assert.ok(Math.abs((after[index].x-before[index].x)*2-dx)<2);
+  }
+  const before=await stairs();
+  await moveHandle(4,0,(before[2].y-before[4].y)*2+1);
+  const merged=await stairs();
+  assert.deepEqual(merged,[staircase[0],before[1],before[2],{x:before[5].x,y:before[2].y},staircase.at(-1)]);
+  await page.evaluate(async()=>{await persistCurrentDocument(); await reloadCurrentDocumentFromServer({quiet:true});});
+  assert.deepEqual(await stairs(),merged);
   console.log('Route preview, stale bends, attached segment drag on both axes at 151%, save and reopen passed.');
 }).catch(error=>{console.error(error);process.exitCode=1;});

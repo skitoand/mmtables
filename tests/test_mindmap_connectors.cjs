@@ -84,3 +84,10 @@ for (const routeStyle of ['orthogonal-horizontal', 'orthogonal-vertical']) {
   assert.equal(JSON.stringify(state.points.slice(1,-1)), JSON.stringify(edited));
 }
 console.log('Connector geometry passed, including saved routes and subpixel offsets');
+
+// East-facing source, target below and to the left with its entry on top.
+for (const routeStyle of ['orthogonal-horizontal', 'orthogonal-vertical']) {
+  const conn = {from:{anchor:'e',point:{x:420,y:80}},to:{anchor:'n',point:{x:180,y:400}},routeStyle};
+  const {points} = context.getConnectorPathState(conn);
+  assert.deepEqual(Array.from(points,p=>[p.x,p.y]), [[420,80],[444,80],[444,240],[180,240],[180,400]]);
+}
