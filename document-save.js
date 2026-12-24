@@ -19,6 +19,28 @@
     return keys.length === other.length && keys.every(key =>
       Object.prototype.hasOwnProperty.call(b, key) && layoutsEqual(a[key], b[key]));
   }
+  // JSON changes are addressed against the exact, acknowledged document version.
+  function layoutChanges(before, after) {
+    const changes = [];
+    function visit(old, value, path) {
+      if (old === value) return;
+      if (Array.isArray(old) && Array.isArray(value)) {
+        const length = Math.min(old.length, value.length);
+        for (let i = 0; i < length; i++) visit(old[i] ?? null, value[i] ?? null, [...path, i]);
+        for (let i = old.length - 1; i >= length; i--) changes.push({path: [...path, i]});
+        for (let i = length; i < value.length; i++) changes.push({path: [...path, i], value: value[i] ?? null});
+      } else if (old && value && typeof old === 'object' && typeof value === 'object'
+          && !Array.isArray(old) && !Array.isArray(value)) {
+        for (const key of new Set([...Object.keys(old), ...Object.keys(value)])) {
+          visit(old[key], value[key], [...path, key]);
+        }
+      } else {
+        changes.push(value === undefined ? {path} : {path, value});
+      }
+    }
+    visit(before, after, []);
+    return changes;
+  }
   function recoveryContentEqual(a, b) {
     const content = value => {
       if (!value || !Array.isArray(value.sheets)) return value;
@@ -226,5 +248,5 @@
     };
   }
 
-  return {layoutsEqual, recoveryContentEqual, createQueue, createDraftStore, createPersistentDraftStore};
+  return {layoutChanges, layoutsEqual, recoveryContentEqual, createQueue, createDraftStore, createPersistentDraftStore};
 });

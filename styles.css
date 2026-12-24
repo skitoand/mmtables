@@ -1522,7 +1522,10 @@ body.dark .bp-automation-tool-add{background:#0f172a;border-color:#334155;color:
   outline:none;
   caret-color:currentColor;
 }
-.shape.shape-frame{overflow:visible}
+.shape.shape-frame{overflow:visible;pointer-events:none}
+.frame-hit-outline{position:absolute;left:calc(-1 * var(--frame-half-border));top:calc(-1 * var(--frame-half-border));width:calc(100% + 2 * var(--frame-half-border));height:calc(100% + 2 * var(--frame-half-border));overflow:visible;pointer-events:none}
+.frame-hit-outline rect{fill:none;stroke:transparent;rx:var(--frame-hit-radius);stroke-width:max(calc(2 * var(--frame-half-border)),calc(4px / var(--desktop-zoom,1)))}
+.shape-frame[data-border-enabled="1"] .frame-hit-outline rect{pointer-events:stroke}
 .shape.shape-frame .frame-name{position:absolute;left:0;bottom:100%;transform:translateY(-3px);font-size:14px;line-height:1.25;color:#999;white-space:nowrap;pointer-events:auto;user-select:none}
 .shape.shape-frame .frame-name-input{font:inherit;color:inherit;text-decoration:inherit;border:0;border-radius:4px;padding:4px 6px;line-height:1.25;background:#fff;box-shadow:inset 0 0 0 1px #6965db;min-width:72px}
 body.dark .shape.shape-frame .frame-name-input{background:#111827;box-shadow:inset 0 0 0 1px #818cf8}

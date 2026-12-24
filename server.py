@@ -524,6 +524,11 @@ def _init_db():
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_document_edit_locks_seen ON document_edit_locks(last_seen)"
     )
+    conn.execute("""CREATE TABLE IF NOT EXISTS document_activity (
+        id INTEGER PRIMARY KEY, created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        document_id TEXT NOT NULL, actor TEXT, event TEXT NOT NULL, context TEXT NOT NULL
+    )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_activity_doc ON document_activity(document_id,id)")
     conn.execute("""
         CREATE TABLE IF NOT EXISTS edit_requests (
           id TEXT PRIMARY KEY, document_id TEXT NOT NULL,
@@ -1099,6 +1104,93 @@ def _require_edit_lock(conn, doc_id, session_id):
     return True, _get_edit_lock(conn, doc_id)
 
 
+def _session_tag(value):
+    return hashlib.sha256(str(value).encode()).hexdigest()[:16] if value else None
+
+
+def _record_activity(conn, doc_id, event, **details):
+    ua = request.headers.get("User-Agent", "")
+    context = {
+        "page": _session_tag(request.headers.get("X-Workspace-Page")),
+        "session": _session_tag(request.headers.get("X-Workspace-Session")),
+        "parent": request.headers.get("X-Workspace-Parent", "")[:120],
+        "sheet": request.headers.get("X-Workspace-Sheet", "")[:16],
+        "embedded": bool(session.get("sfera_embedded") or "embed=sfera" in (request.referrer or "")),
+        "browser": ua[:240], **details,
+    }
+    conn.execute("INSERT INTO document_activity(document_id,actor,event,context) VALUES(?,?,?,?)",
+                 (doc_id, _current_email() or None, event, json.dumps(context, ensure_ascii=False)))
+
+
+def _apply_layout_changes(layout, changes):
+    """Apply fields in order. Array indices refer to the checked base revision."""
+    if not isinstance(changes, list):
+        raise ValueError("invalid changes")
+    summary = []
+    for change in changes:
+        path = change.get("path") if isinstance(change, dict) else None
+        if not isinstance(path, list) or not path or len(path) > 100:
+            raise ValueError("invalid path")
+        node = layout
+        ids = []
+        for i, key in enumerate(path):
+            if isinstance(node, dict) and isinstance(key, str):
+                if "id" in node:
+                    ids.append(str(node["id"])[:100])
+            elif not (isinstance(node, list) and type(key) is int and 0 <= key <= len(node)):
+                raise ValueError("invalid path component")
+            if i + 1 < len(path):
+                node = node[key]
+        previous = node.get(key) if isinstance(node, dict) else (node[key] if key < len(node) else None)
+        value = change.get("value")
+        entry = {"path": path, "ids": ids, "action": "set" if "value" in change else "remove"}
+        obj = value if isinstance(value, dict) else previous
+        if isinstance(obj, dict) and "id" in obj:
+            entry["object"] = str(obj["id"])[:100]
+        if key in ("left", "top", "width", "height", "x", "y", "angle"):
+            entry.update(before=str(previous)[:40], after=str(value)[:40])
+        if "value" not in change:
+            del node[key]
+        elif isinstance(node, list) and key == len(node):
+            node.append(change["value"])
+        else:
+            node[key] = change["value"]
+        if len(summary) < 200:
+            summary.append(entry)
+    if not isinstance(layout.get("sheets"), list) or not layout["sheets"]:
+        raise ValueError("empty document")
+    return summary
+
+
+def _write_layout_changes(conn, doc_id, updated, changes, base):
+    # SQLite JSON paths modify the addressed fields of the existing JSON value.
+    # Bulk edits and unusual JSON keys use the already validated result.
+    version = _new_doc_ts(base)
+    if len(changes) <= 64 and all(
+        type(key) is int or re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_-]*", key)
+        for change in changes for key in change["path"]
+    ):
+        expr = "layout_json"
+        args = []
+        # Bound expression depth for SQLite builds with small parser stacks.
+        for start in range(0, len(changes), 8):
+            for change in changes[start:start + 8]:
+                path = "$" + "".join(f"[{k}]" if type(k) is int else "." + k for k in change["path"])
+                args.append(path)
+                if "value" in change:
+                    expr = f"json_set({expr}, ?, json(?))"
+                    args.append(json.dumps(change["value"], ensure_ascii=False))
+                else:
+                    expr = f"json_remove({expr}, ?)"
+            conn.execute(f"UPDATE user_documents SET layout_json={expr} WHERE id=?", [*args, doc_id])
+            expr, args = "layout_json", []
+        conn.execute("UPDATE user_documents SET updated_at=? WHERE id=?", (version, doc_id))
+    else:
+        conn.execute("UPDATE user_documents SET layout_json=?,updated_at=? WHERE id=?",
+                     (json.dumps(updated, ensure_ascii=False), version, doc_id))
+    return version
+
+
 def _atomic_update_layout(conn, doc_id, layout_json, base_updated_at, name=None, *, commit=True):
     """Optimistic lock: update only if updated_at still matches the client's base.
 
@@ -1141,6 +1233,7 @@ def _atomic_update_layout(conn, doc_id, layout_json, base_updated_at, name=None,
             (doc_id,),
         ).fetchone()
         return fresh, "conflict", fresh["updated_at"] if fresh else server_ts
+    _record_activity(conn, doc_id, "save_snapshot", version=next_ts, origin=request.endpoint)
     if commit:
         conn.commit()
     fresh = conn.execute(
@@ -1318,6 +1411,12 @@ def _get_doc_by_public_token(conn, doc_id, token):
 
 
 def _public_layout_payload(row):
+    conn = _db()
+    try:
+        _record_activity(conn, row["id"], "public_open")
+        conn.commit()
+    finally:
+        conn.close()
     try:
         layout = json.loads(row["layout_json"])
     except Exception:
@@ -2207,10 +2306,13 @@ def activate_doc(doc_id):
     email = _current_email()
     conn = _get_docs_conn(email)
     row = _get_doc_for_user(conn, email, doc_id)
-    conn.close()
     if not row:
+        conn.close()
         return jsonify({"error": "not_found"}), 404
     doc_key = row["id"]
+    _record_activity(conn, doc_key, "refresh" if request.headers.get("X-Workspace-Load") == "refresh" else "open")
+    conn.commit()
+    conn.close()
     session["active_document_id"] = doc_key
     return jsonify(
         {
@@ -2526,6 +2628,9 @@ def get_layout():
     email = _current_email()
     conn = _get_docs_conn(email)
     active = _get_active_doc(conn, email)
+    if active:
+        _record_activity(conn, active["id"], "load_active")
+        conn.commit()
     conn.close()
     if not active:
         return jsonify({"layout": None})
@@ -2550,13 +2655,14 @@ def save_layout():
     doc_id = str(payload.get("documentId") or "").strip() or None
     base_updated_at = str(payload.get("baseUpdatedAt") or "").strip() or None
     session_id = str(payload.get("sessionId") or "").strip() or None
-    if not isinstance(layout, dict):
+    partial = "changes" in payload
+    if not partial and not isinstance(layout, dict):
         return jsonify({"error": "layout must be object"}), 400
     if not doc_id:
         return jsonify({"error": "documentId required"}), 400
-    sheets = layout.get("sheets")
+    sheets = layout.get("sheets") if isinstance(layout, dict) else None
     # Guard against wipe bugs that POST {"schemaVersion":3,"activeSheetId":1,"sheets":[]}.
-    if not isinstance(sheets, list) or len(sheets) == 0:
+    if not partial and (not isinstance(sheets, list) or len(sheets) == 0):
         return jsonify({"error": "layout_sheets_required"}), 400
     email = _current_email()
     conn = _get_docs_conn(email)
@@ -2583,12 +2689,31 @@ def save_layout():
             }
         ), 403
     existing_raw = row["layout_json"] or ""
-    layout_json = json.dumps(layout, ensure_ascii=False)
-    # Refuse replacing a non-trivial document with a near-empty payload.
-    if len(existing_raw) > 500 and len(layout_json) < 200:
-        conn.close()
-        return jsonify({"error": "refusing_empty_overwrite", "serverUpdatedAt": row["updated_at"]}), 409
-    fresh, err, server_ts = _atomic_update_layout(conn, row["id"], layout_json, base_updated_at, commit=False)
+    if partial:
+        current = conn.execute("SELECT layout_json,updated_at FROM user_documents WHERE id=?", (row["id"],)).fetchone()
+        if not base_updated_at or current["updated_at"] != base_updated_at:
+            conn.close()
+            return jsonify(error="conflict", serverUpdatedAt=current["updated_at"]), 409
+        layout = json.loads(current["layout_json"])
+        try:
+            summary = _apply_layout_changes(layout, payload["changes"])
+        except (ValueError, KeyError, TypeError, IndexError):
+            conn.close()
+            return jsonify(error="invalid_changes"), 400
+        if len(current["layout_json"]) > 500 and len(json.dumps(layout, ensure_ascii=False)) < 200:
+            conn.close()
+            return jsonify(error="refusing_empty_overwrite"), 409
+        version = _write_layout_changes(conn, row["id"], layout, payload["changes"], base_updated_at) if payload["changes"] else base_updated_at
+        fresh, err = {"updated_at": version}, None
+        if payload["changes"]:
+            _record_activity(conn, row["id"], "save", version=version, changes=summary, count=len(payload["changes"]))
+    else:
+        layout_json = json.dumps(layout, ensure_ascii=False)
+        # Refuse replacing a non-trivial document with a near-empty payload.
+        if len(existing_raw) > 500 and len(layout_json) < 200:
+            conn.close()
+            return jsonify({"error": "refusing_empty_overwrite", "serverUpdatedAt": row["updated_at"]}), 409
+        fresh, err, server_ts = _atomic_update_layout(conn, row["id"], layout_json, base_updated_at, commit=False)
     if err == "not_found":
         conn.close()
         return jsonify({"error": "not_found"}), 404
@@ -2733,7 +2858,8 @@ def doc_presence(doc_id):
                 (doc_key, session_id, email),
             )
             conn.execute("DELETE FROM edit_requests WHERE document_id=? AND session_id=? AND user_email=?", (doc_key, session_id, email))
-            _release_edit_lock(conn, doc_key, session_id)
+            if _release_edit_lock(conn, doc_key, session_id):
+                _record_activity(conn, doc_key, "leave_edit", editor=_session_tag(session_id))
             conn.commit()
         editors = _list_presence(conn, doc_key)
         edit_lock = _edit_lock_payload(_get_edit_lock(conn, doc_key))
@@ -2762,8 +2888,17 @@ def doc_presence(doc_id):
                 (doc_key, email, session_id, payload.get("requestId"))).fetchone())
         # Periodic updates must never reclaim a transferred lock or release a new grant.
         heartbeat = payload.get("heartbeat") is True
+        if (mode == "edit" and payload.get("resumeOwn") is True and not heartbeat and can_edit_role
+                and lock_row and not mine and lock_row["user_email"] == email):
+            previous = lock_row["session_id"]
+            _release_edit_lock(conn, doc_key, previous)
+            conn.execute("DELETE FROM document_presence WHERE document_id=? AND session_id=?", (doc_key, previous))
+            _record_activity(conn, doc_key, "resume", previous=_session_tag(previous), editor=_session_tag(session_id))
         if can_edit_role and ((mode == "edit" and not heartbeat) or (mode in ("wait", "edit") and mine)):
             lock_acquired, lock_row = _acquire_edit_lock(conn, doc_key, email, display_name, session_id)
+        if mode == "edit" and not heartbeat and not mine:
+            _record_activity(conn, doc_key, "edit" if lock_acquired else "blocked",
+                             editor=_session_tag(session_id), holder=_session_tag(lock_row["session_id"]) if lock_row else None)
         if lock_acquired:
             effective_mode = "edit"
             conn.execute("""
